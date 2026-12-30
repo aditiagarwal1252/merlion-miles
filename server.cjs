@@ -1,81 +1,355 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto')
 const {DatabaseSync}=require('node:sqlite')
-const preview=process.argv.includes('--preview'),port=Number(process.env.PORT||8155)
+const {Q,norm,scoreTier}=require('./bank.cjs')
+
+class HttpError extends Error{
+ constructor(status,message){super(message);this.status=status}
+}
+const fail=(msg,status=400)=>{throw new HttpError(status,msg)}
+
+const preview=process.argv.includes('--preview')
+const port=process.env.PORT!==undefined?Number(process.env.PORT):8155
 const accounts=['OWNER_KEY','EDITOR_KEY'].map(k=>process.env[k])
-if(!preview&&(!accounts.every(v=>v&&v.length>=24)||accounts[0]===accounts[1]))throw Error('Set distinct OWNER_KEY and EDITOR_KEY (24+ random characters each)')
+if(!preview&&(!accounts.every(v=>v&&v.length>=24)||accounts[0]===accounts[1])){
+ throw Error('Set distinct OWNER_KEY and EDITOR_KEY (24+ random characters each)')
+}
+
 const db=new DatabaseSync(process.env.DB_PATH||'miles.sqlite')
-db.exec(`CREATE TABLE IF NOT EXISTS fields(day INTEGER PRIMARY KEY,items TEXT,status TEXT,author TEXT,rev INTEGER);
+db.exec(`
+PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS fields(day INTEGER PRIMARY KEY,items TEXT,status TEXT,author TEXT,rev INTEGER);
 CREATE TABLE IF NOT EXISTS ideas(id INTEGER PRIMARY KEY,body TEXT,day INTEGER,done INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS plays(day INTEGER,id TEXT,name TEXT,answers TEXT,hidden INTEGER DEFAULT 0,PRIMARY KEY(day,id));
-CREATE TABLE IF NOT EXISTS starts(day INTEGER,id TEXT,PRIMARY KEY(day,id));`)
-const all=(sql,...v)=>db.prepare(sql).all(...v),one=(sql,...v)=>db.prepare(sql).get(...v),run=(sql,...v)=>db.prepare(sql).run(...v)
+CREATE TABLE IF NOT EXISTS plays(
+ play_id INTEGER PRIMARY KEY AUTOINCREMENT,
+ day INTEGER NOT NULL,
+ id TEXT NOT NULL,
+ name TEXT NOT NULL,
+ answers TEXT NOT NULL,
+ hidden INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+ UNIQUE(day,id)
+);
+CREATE TABLE IF NOT EXISTS starts(day INTEGER,id TEXT,PRIMARY KEY(day,id));
+CREATE TABLE IF NOT EXISTS rounds(
+ day INTEGER NOT NULL,
+ id TEXT NOT NULL,
+ round_idx INTEGER NOT NULL,
+ started_at INTEGER NOT NULL,
+ answered_at INTEGER,
+ answer_idx INTEGER,
+ raw_guess TEXT,
+ PRIMARY KEY(day,id,round_idx)
+);
+CREATE TABLE IF NOT EXISTS audit_log(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ actor TEXT NOT NULL,
+ action TEXT NOT NULL,
+ target TEXT NOT NULL,
+ created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+`)
+
+const all=(sql,...v)=>db.prepare(sql).all(...v)
+const one=(sql,...v)=>db.prepare(sql).get(...v)
+const run=(sql,...v)=>db.prepare(sql).run(...v)
+
+if(!all('PRAGMA table_info(plays)').some(col=>col.name==='play_id')){
+ db.exec(`BEGIN IMMEDIATE;
+  CREATE TABLE plays_new (
+   play_id INTEGER PRIMARY KEY AUTOINCREMENT,
+   day INTEGER NOT NULL,
+   id TEXT NOT NULL,
+   name TEXT NOT NULL,
+   answers TEXT NOT NULL,
+   hidden INTEGER NOT NULL DEFAULT 0,
+   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+   UNIQUE(day, id)
+  );
+  INSERT INTO plays_new(day, id, name, answers, hidden)
+   SELECT day, id, name, answers, hidden FROM plays;
+  DROP TABLE plays;
+  ALTER TABLE plays_new RENAME TO plays;
+ COMMIT;`)
+}
+
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_ideas_done_id ON ideas(done, id DESC);
+CREATE INDEX IF NOT EXISTS idx_plays_day_hidden ON plays(day, hidden);
+CREATE INDEX IF NOT EXISTS idx_starts_day ON starts(day);
+`)
+
 const today=()=>Math.floor((Date.now()+28800000)/86400000)
-const {Q,norm}=require('./bank.cjs')
-const pick=n=>{let f=one("SELECT items FROM fields WHERE day=? AND status='Scheduled'",n);return f?JSON.parse(f.items):Array.from({length:5},(_,j)=>Q[(n+j)%Q.length])}
+const cleanName=raw=>String(raw??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,18)||'Anonymous Lion'
+const pick=n=>{
+ const f=one("SELECT items FROM fields WHERE day=? AND status='Scheduled'",n)
+ return f?JSON.parse(f.items):Array.from({length:5},(_,j)=>Q[(n+j)%Q.length])
+}
+
 function ranking(n,id){
- const qs=pick(n),rows=all('SELECT rowid AS num,* FROM plays WHERE day=?',n),counts=qs.map(()=>({}))
- for(let r of rows){r.a=JSON.parse(r.answers);r.a.forEach((j,i)=>{if(j>=0)counts[i][j]=(counts[i][j]||0)+1})}
+ const qs=pick(n),rows=all('SELECT play_id AS num,* FROM plays WHERE day=?',n),counts=qs.map(()=>({}))
+ for(const r of rows){
+  r.a=JSON.parse(r.answers)
+  r.a.forEach((j,i)=>{if(j>=0)counts[i][j]=(counts[i][j]||0)+1})
+ }
  const scores=rows.map(r=>{
- const points=r.a.map((j,i)=>{if(j<0)return 0;let c=counts[i][j],p=c/rows.length;return c===1?100:p<=.05?85:p<=.15?60:p<=.3?30:10})
- return {name:r.hidden?'Anonymous Lion':r.name,score:points.reduce((a,b)=>a+b,0),rare:points.filter(p=>p===100).length,you:r.id===id,points:r.id===id?points:undefined}
+  const points=r.a.map((j,i)=>{
+   if(j<0)return 0
+   return scoreTier(counts[i][j],rows.length,true).distance
+  })
+  return {
+   name:r.hidden?'Anonymous Lion':r.name,
+   score:points.reduce((a,b)=>a+b,0),
+   rare:points.filter(p=>p===100).length,
+   you:r.id===id,
+   points:r.id===id?points:undefined
+  }
  }).sort((a,b)=>b.score-a.score)
  return {scores,counts}
 }
-const sessions=new Map(),attempts=new Map(),token=()=>crypto.randomBytes(32).toString('hex')
-function fail(msg){throw Error(msg)}
+
+const sessions=new Map(),attempts=new Map(),routeHits=new Map(),token=()=>crypto.randomBytes(32).toString('hex')
+const RATE_LIMITS={
+ '/idea':{max:5,win:600000},
+ '/rename':{max:10,win:60000},
+ '/start':{max:60,win:60000},
+ '/round/start':{max:60,win:60000},
+ '/round/answer':{max:60,win:60000},
+ '/submit':{max:60,win:60000},
+ '/game':{max:60,win:60000}
+}
+function clientIp(req){
+ if(process.env.TRUST_PROXY==='1'){
+  const xff=req.headers['x-forwarded-for']
+  if(typeof xff==='string'&&xff.trim())return xff.split(',')[0].trim()
+ }
+ return req.socket.remoteAddress||'unknown'
+}
+function checkRate(route,ip){
+ const lim=RATE_LIMITS[route];if(!lim)return
+ const key=route+':'+ip,now=Date.now()
+ const list=(routeHits.get(key)||[]).filter(t=>now-t<lim.win)
+ if(list.length>=lim.max)fail('Too many requests, try again shortly',429)
+ list.push(now);routeHits.set(key,list)
+}
+const cleanupTimer=setInterval(()=>{
+ const now=Date.now()
+ for(const [k,v] of sessions)if(v.until<=now)sessions.delete(k)
+ for(const [ip,list] of attempts){
+  const fresh=list.filter(t=>now-t<60000)
+  if(fresh.length)attempts.set(ip,fresh);else attempts.delete(ip)
+ }
+ for(const [k,list] of routeHits){
+  const route=k.slice(0,k.indexOf(':')),win=RATE_LIMITS[route]?.win||60000
+  const fresh=list.filter(t=>now-t<win)
+  if(fresh.length)routeHits.set(k,fresh);else routeHits.delete(k)
+ }
+},60000)
+cleanupTimer.unref()
+
 const server=http.createServer(async(req,res)=>{
- const send=(obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj))}
+ const setCookies=[]
+ const cookie=(key,val,age)=>setCookies.push(key+'='+val+'; HttpOnly; Path=/; SameSite=Strict; Max-Age='+age+(preview?'':'; Secure'))
+ const secHeaders={
+  'X-Content-Type-Options':'nosniff',
+  'Referrer-Policy':'same-origin',
+  'Permissions-Policy':'geolocation=(), camera=(), microphone=()'
+ }
+ if(!preview)secHeaders['Strict-Transport-Security']='max-age=31536000; includeSubDomains'
+ const send=(obj,status=200)=>{
+  if(setCookies.length)res.setHeader('Set-Cookie',setCookies)
+  res.writeHead(status,{...secHeaders,'Content-Type':'application/json','Cache-Control':'no-store'})
+  res.end(JSON.stringify(obj))
+ }
  try{
- const route=req.url.split('?')[0],now=today()
- if(preview&&req.headers.host!=='127.0.0.1:'+port)return send({error:'Local preview only'},403)
- if(req.method==='GET'&&['/','/index.html','/admin','/admin.html'].includes(route)){
- res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Frame-Options':'DENY'});return res.end(fs.readFileSync(path.join(__dirname,route.startsWith('/admin')?'admin.html':'index.html')))}
- if(req.method!=='POST'||req.headers['content-type']!=='application/json'||(req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host))return send({error:'Invalid request'},403)
- let raw='';req.setEncoding('utf8');for await(let chunk of req){raw+=chunk;if(raw.length>60000)fail('Too large')}
- const b=JSON.parse(raw),n=b.day,valid=Number.isInteger(n)&&n<=now&&n>=now-6
- const cookies=req.headers.cookie||'',sid=cookies.match(/(?:^|; )admin=([a-f0-9]+)/)?.[1],session=sessions.get(sid)
- let id=cookies.match(/(?:^|; )player=([a-f0-9]{64})/)?.[1]
- const cookie=(key,val,age)=>res.setHeader('Set-Cookie',key+'='+val+'; HttpOnly; Path=/; SameSite=Strict; Max-Age='+age+(preview?'':'; Secure'))
- if(!id){id=token();cookie('player',id,31536000)}
- if(route==='/login'){
- const ip=req.socket.remoteAddress,at=attempts.get(ip)||[]
- const recent=at.filter(t=>Date.now()-t<60000);if(recent.length>=10)fail('Try again in one minute')
- const idx=accounts.findIndex(k=>k&&typeof b.key==='string'&&crypto.timingSafeEqual(crypto.hash('sha256',k,'buffer'),crypto.hash('sha256',b.key,'buffer')))
- if(idx<0){attempts.set(ip,[...recent,Date.now()]);fail('Invalid sign-in key')}
- const key=token();sessions.set(key,{name:['Owner','Editor'][idx],until:Date.now()+28800000});cookie('admin',key,28800);return send({ok:true})}
- if(route==='/logout'){sessions.delete(sid);cookie('admin','',0);return send({ok:true})}
- if(route==='/game'){
- const fields={};for(let k=now-6;k<=now;k++)fields[k]={items:pick(k),...ranking(k,id)}
- return send({now,fields})}
- if(route==='/idea'){if(!b.text?.trim()||b.text.length>240)fail('Enter a short question');run('INSERT INTO ideas(body,day) VALUES(?,?)',b.text.trim(),now);return send({ok:true})}
- if(route==='/start'&&valid){run('INSERT OR IGNORE INTO starts VALUES(?,?)',n,id);return send({ok:true})}
- if(route==='/submit'&&valid){
- if(!Array.isArray(b.values)||b.values.length!==5)fail('Five answers required')
- const answers=pick(n).map(([,a],i)=>{let v=norm(String(b.values[i]).slice(0,80));return a.split(',').findIndex(x=>v&&x.split('|').some(y=>norm(y)===v))})
- run('INSERT OR IGNORE INTO plays(day,id,name,answers) VALUES(?,?,?,?)',n,id,String(b.name||'Anonymous Lion').slice(0,18),JSON.stringify(answers));return send(ranking(n,id))}
- if(route==='/rename'){run('UPDATE plays SET name=? WHERE id=? AND hidden=0',String(b.name||'Anonymous Lion').slice(0,18),id);return send({ok:true})}
- const user=preview?'Local preview':session?.until>Date.now()?session.name:null
- if(!user)return send({error:'Sign in first'},401)
- if(route==='/desk')return send({now,user,preview,fields:all('SELECT * FROM fields WHERE day>=?',now-6),ideas:all('SELECT * FROM ideas WHERE done=0 ORDER BY id DESC LIMIT 100'),players:all('SELECT rowid AS num,day,name,hidden FROM plays WHERE day>=? ORDER BY day DESC',now-6),starts:all('SELECT day,count(*) AS count FROM starts WHERE day>=? GROUP BY day',now-6),bank:Q,counts:ranking(now-1,id).counts,previous:pick(now-1)})
- if(route==='/review')run('UPDATE ideas SET done=1 WHERE id=?',b.id)
- else if(route==='/hide')run('UPDATE plays SET hidden=? WHERE rowid=?',b.hidden?1:0,b.id)
- else if(route==='/save'){
- if(!Number.isInteger(n)||n<=now||n>now+365)fail('Pick a future date within one year')
- let old=one('SELECT * FROM fields WHERE day=?',n)
- if((old?.rev||0)!==b.rev)fail('Another editor saved changes. Copy your edits, then reload.')
- if(!Array.isArray(b.items)||b.items.length!==5)fail('Five slots required')
- const ready=b.status==='Scheduled',seen=new Set()
- for(const [q,a] of b.items){
- if(typeof q!=='string'||typeof a!=='string'||q.length>200||a.length>8000||/[<>]/.test(q+a))fail('Check length and remove angle brackets')
- if(!ready)continue
- if(!q.trim()||seen.has(q.trim().toLowerCase()))fail('Use five different prompts')
- seen.add(q.trim().toLowerCase())
- const aliases=new Map(),lines=a.split(',')
- if(lines.length<2)fail('Enter at least two answers per prompt')
- lines.forEach((line,j)=>line.split('|').forEach(v=>{let k=norm(v);if(!k||v.length>80||aliases.has(k)&&aliases.get(k)!==j)fail('Empty or overlapping answer in '+q);aliases.set(k,j)}))}
- run('INSERT OR REPLACE INTO fields VALUES(?,?,?,?,?)',n,JSON.stringify(b.items),ready?'Scheduled':'Draft',user,b.rev+1)
- }else fail('Unknown request')
- send({ok:true})
- }catch(e){send({error:e.message},400)}
+  const route=req.url.split('?')[0],now=today(),listenPort=server.address()?.port??port
+  if(preview&&req.headers.host!=='127.0.0.1:'+listenPort)return send({error:'Local preview only'},403)
+  if(req.method==='GET'&&route==='/health')return send({ok:true,now})
+  if(req.method==='GET'&&['/','/index.html','/admin','/admin.html'].includes(route)){
+   res.writeHead(200,{
+    ...secHeaders,
+    'Content-Type':'text/html; charset=utf-8',
+    'Cache-Control':'no-store',
+    'X-Frame-Options':'DENY',
+    'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api-open.data.gov.sg; frame-ancestors 'none';"
+   })
+   return res.end(fs.readFileSync(path.join(__dirname,route.startsWith('/admin')?'admin.html':'index.html')))
+  }
+  const ct=(req.headers['content-type']||'').split(';')[0].trim().toLowerCase()
+  if(req.method!=='POST'||ct!=='application/json'||(req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)){
+   return send({error:'Invalid request'},403)
+  }
+  let raw='';req.setEncoding('utf8')
+  for await(const chunk of req){raw+=chunk;if(raw.length>60000)fail('Too large',413)}
+  const b=JSON.parse(raw),n=b.day,valid=Number.isInteger(n)&&n<=now&&n>=now-6
+  const cookies=req.headers.cookie||''
+  const sid=cookies.match(/(?:^|; )admin=([a-f0-9]+)/)?.[1],session=sessions.get(sid)
+  let id=cookies.match(/(?:^|; )player=([a-f0-9]{64})/)?.[1]
+  if(!id){id=token();cookie('player',id,31536000)}
+
+  const ip=clientIp(req)
+  checkRate(route,ip)
+
+  if(route==='/login'){
+   const at=attempts.get(ip)||[]
+   const recent=at.filter(t=>Date.now()-t<60000)
+   if(recent.length>=10)fail('Try again in one minute',429)
+   const idx=accounts.findIndex(k=>k&&typeof b.key==='string'&&crypto.timingSafeEqual(crypto.hash('sha256',k,'buffer'),crypto.hash('sha256',b.key,'buffer')))
+   if(idx<0){attempts.set(ip,[...recent,Date.now()]);fail('Invalid sign-in key',401)}
+   const key=token();sessions.set(key,{name:['Owner','Editor'][idx],until:Date.now()+28800000});cookie('admin',key,28800)
+   return send({ok:true})
+  }
+  if(route==='/logout'){sessions.delete(sid);cookie('admin','',0);return send({ok:true})}
+  if(route==='/game'){
+   const fields={}
+   for(let k=now-6;k<=now;k++){
+    const qs=pick(k),r=ranking(k,id),played=r.scores.some(s=>s.you)
+    fields[k]={
+     prompts:qs.map(([q])=>q),
+     ...r,
+     labels:(k===now-1||played)?qs.map(([,a])=>a.split(',').map(x=>x.split('|')[0])):undefined
+    }
+   }
+   return send({now,fields})
+  }
+  if(route==='/idea'){
+   if(typeof b.text!=='string')fail('Enter a short question')
+   const text=b.text.replace(/[\u0000-\u001f\u007f]/g,'').trim()
+   if(!text||text.length>240)fail('Enter a short question')
+   run('INSERT INTO ideas(body,day) VALUES(?,?)',text,now)
+   return send({ok:true})
+  }
+  if(route==='/start'&&valid){run('INSERT OR IGNORE INTO starts VALUES(?,?)',n,id);return send({ok:true})}
+  if(route==='/round/start'&&valid){
+   const roundIdx=b.roundIdx,practice=Boolean(b.practice)
+   if(!Number.isInteger(roundIdx)||roundIdx<0||roundIdx>4)fail('Invalid round index')
+   let startedAt=Date.now()
+   if(!practice){
+    if(one('SELECT 1 FROM plays WHERE day=? AND id=?',n,id))fail('Already completed this field')
+    run('INSERT OR IGNORE INTO starts VALUES(?,?)',n,id)
+    run('INSERT OR IGNORE INTO rounds(day,id,round_idx,started_at) VALUES(?,?,?,?)',n,id,roundIdx,startedAt)
+    startedAt=one('SELECT started_at FROM rounds WHERE day=? AND id=? AND round_idx=?',n,id,roundIdx).started_at
+   }
+   return send({ok:true,startedAt,durationMs:25000})
+  }
+  if(route==='/round/answer'&&valid){
+   const roundIdx=b.roundIdx,practice=Boolean(b.practice)
+   if(!Number.isInteger(roundIdx)||roundIdx<0||roundIdx>4)fail('Invalid round index')
+   if(typeof b.value!=='string')fail('Invalid answer')
+   const guess=b.value.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,80)
+   const [,answerList]=pick(n)[roundIdx],groups=answerList.split(',')
+   let answerIdx=-1,timedOut=false
+   const matchGuess=()=>{
+    const v=norm(guess)
+    return v?groups.findIndex(x=>x.split('|').some(y=>norm(y)===v)):-1
+   }
+   if(!practice){
+    const row=one('SELECT started_at,answered_at FROM rounds WHERE day=? AND id=? AND round_idx=?',n,id,roundIdx)
+    if(!row)fail('Round not started')
+    if(row.answered_at!==null)fail('Round already answered')
+    const nowMs=Date.now()
+    if(nowMs-row.started_at>28000){timedOut=true}else{answerIdx=matchGuess()}
+    run('UPDATE rounds SET answered_at=?,answer_idx=?,raw_guess=? WHERE day=? AND id=? AND round_idx=?',nowMs,answerIdx,guess,n,id,roundIdx)
+   }else{
+    answerIdx=matchGuess()
+   }
+   const r=ranking(n,id)
+   const existingCount=answerIdx>=0?(r.counts[roundIdx]?.[answerIdx]||0):0
+   const tier=scoreTier(existingCount+1,r.scores.length+1,answerIdx>=0)
+   return send({
+    matched:answerIdx>=0,
+    answerIdx,
+    canonical:answerIdx>=0?groups[answerIdx].split('|')[0]:null,
+    hint:answerIdx<0?groups[0].split('|')[0]:undefined,
+    distance:tier.distance,
+    tier:{key:tier.key,name:tier.name,color:tier.color,flavor:tier.flavor},
+    timedOut
+   })
+  }
+  if(route==='/submit'&&valid){
+   const rows=all('SELECT round_idx,answer_idx,answered_at FROM rounds WHERE day=? AND id=? ORDER BY round_idx ASC',n,id)
+   if(rows.length!==5||rows.some((r,idx)=>r.round_idx!==idx||r.answered_at===null))fail('Complete all five rounds first')
+   const answers=rows.map(r=>r.answer_idx)
+   run('INSERT OR IGNORE INTO plays(day,id,name,answers) VALUES(?,?,?,?)',n,id,cleanName(b.name),JSON.stringify(answers))
+   const labels=pick(n).map(([,a])=>a.split(',').map(x=>x.split('|')[0]))
+   return send({...ranking(n,id),labels})
+  }
+  if(route==='/rename'){
+   run('UPDATE plays SET name=? WHERE id=? AND hidden=0',cleanName(b.name),id)
+   return send({ok:true})
+  }
+
+  const user=preview?'Local preview':session?.until>Date.now()?session.name:null
+  if(!user)return send({error:'Sign in first'},401)
+  if(route==='/desk'){
+   return send({
+    now,user,preview,
+    fields:all('SELECT * FROM fields WHERE day>=?',now-6),
+    ideas:all('SELECT * FROM ideas WHERE done=0 ORDER BY id DESC LIMIT 100'),
+    players:all('SELECT play_id AS num,day,name,hidden FROM plays WHERE day>=? ORDER BY day DESC',now-6),
+    starts:all('SELECT day,count(*) AS count FROM starts WHERE day>=? GROUP BY day',now-6),
+    unmatched:all("SELECT raw_guess AS guess,count(*) AS count FROM rounds WHERE day>=? AND answer_idx=-1 AND raw_guess!='' GROUP BY raw_guess ORDER BY count DESC LIMIT 20",now-6),
+    bank:Q,counts:ranking(now-1,id).counts,previous:pick(now-1)
+   })
+  }
+  if(route==='/review'){
+   if(!Number.isInteger(b.id)||b.id<=0)fail('Invalid idea id')
+   const r=run('UPDATE ideas SET done=1 WHERE id=?',b.id)
+   if(r.changes===0)fail('Not found',404)
+   run('INSERT INTO audit_log(actor,action,target) VALUES(?,?,?)',user,'review',String(b.id))
+   return send({ok:true})
+  }
+  if(route==='/hide'){
+   if(!Number.isInteger(b.id)||b.id<=0)fail('Invalid play id')
+   const r=run('UPDATE plays SET hidden=? WHERE play_id=?',b.hidden?1:0,b.id)
+   if(r.changes===0)fail('Not found',404)
+   run('INSERT INTO audit_log(actor,action,target) VALUES(?,?,?)',user,b.hidden?'hide':'restore',String(b.id))
+   return send({ok:true})
+  }
+  if(route==='/save'){
+   if(!Number.isInteger(n)||n<=now||n>now+365)fail('Pick a future date within one year')
+   if(!Number.isInteger(b.rev)||b.rev<0)fail('Invalid revision')
+   const old=one('SELECT * FROM fields WHERE day=?',n)
+   if((old?.rev||0)!==b.rev)fail('Another editor saved changes. Copy your edits, then reload.',409)
+   if(!Array.isArray(b.items)||b.items.length!==5)fail('Five slots required')
+   const ready=b.status==='Scheduled',seen=new Set()
+   for(const [q,a] of b.items){
+    if(typeof q!=='string'||typeof a!=='string'||q.length>200||a.length>8000||/[<>]/.test(q+a))fail('Check length and remove angle brackets')
+    if(!ready)continue
+    if(!q.trim()||seen.has(q.trim().toLowerCase()))fail('Use five different prompts')
+    seen.add(q.trim().toLowerCase())
+    const aliases=new Map(),lines=a.split(',')
+    if(lines.length<2)fail('Enter at least two answers per prompt')
+    lines.forEach((line,j)=>line.split('|').forEach(v=>{
+     const k=norm(v)
+     if(!k||v.length>80||(aliases.has(k)&&aliases.get(k)!==j))fail('Empty or overlapping answer in '+q)
+     aliases.set(k,j)
+    }))
+   }
+   const nextRev=b.rev+1,nextStatus=ready?'Scheduled':'Draft'
+   run('INSERT OR REPLACE INTO fields VALUES(?,?,?,?,?)',n,JSON.stringify(b.items),nextStatus,user,nextRev)
+   run('INSERT INTO audit_log(actor,action,target) VALUES(?,?,?)',user,'save:'+nextStatus,String(n))
+   return send({ok:true,rev:nextRev,author:user,status:nextStatus})
+  }
+  fail('Unknown request',404)
+ }catch(e){
+  if(e instanceof HttpError)return send({error:e.message},e.status)
+  if(e instanceof SyntaxError)return send({error:'Invalid JSON'},400)
+  console.error(new Date().toISOString(),e)
+  return send({error:'Internal server error'},500)
+ }
 })
-server.listen(port,preview?'127.0.0.1':'0.0.0.0')
+
+function shutdown(){
+ clearInterval(cleanupTimer)
+ server.close(()=>{try{db.close()}catch{}process.exit(0)})
+ setTimeout(()=>process.exit(0),3000).unref()
+}
+process.on('SIGINT',shutdown)
+process.on('SIGTERM',shutdown)
+
+if(require.main===module){
+ server.listen(port,preview?'127.0.0.1':'0.0.0.0')
+}
+module.exports={server,db,today}

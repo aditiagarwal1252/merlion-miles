@@ -21,7 +21,7 @@ function login(){
 }
 async function load(){
  data=await api('desk');n=Math.max(n||0,data.now+1)
- $('#who').innerHTML=data.preview?'Local preview · this Mac only':esc(data.user)+' <button onclick="logout()">Sign out</button>'
+ $('#who').innerHTML=data.preview?'Local preview · localhost only':esc(data.user)+' <button onclick="logout()">Sign out</button>'
  render()
 }
 async function logout(){if(!leave())return;await api('logout');login()}
