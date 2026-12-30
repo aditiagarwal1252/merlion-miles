@@ -38,7 +38,7 @@ body:has(nav[style*="none"]) aside,body:not(:has(nav[style*="none"])) #quick{dis
 @media(max-width:1149px),(max-height:620px){aside{display:none}}
 @media(max-width:800px){nav{padding:10px 0;gap:5px}nav button,#weather{font-size:11px;padding:7px 5px}#weather{margin-right:0;max-width:68vw}#notice{font-size:10px}#quick{top:auto;bottom:26px}h1{margin-top:10px}}
 </style>
-<nav><button onclick="settings()" aria-label="Menu and player settings">☰ Menu</button><button id=weather onclick="settings()">Auto</button><button onclick="past()">▣ Past Fields</button><button onclick="rules()">ⓘ How to play</button><button onclick="board()">♜ Leaderboard</button></nav><aside></aside><button id=quick data-audio onclick="sound()">♫ Sound on</button>
+<style>@media(max-width:900px){#weather{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}nav{justify-content:center}#weather{margin:0}}@media(max-width:525px){#weather{max-width:125px}nav{max-width:340px;margin:auto}h1 svg{width:86vw}}</style><style>nav{align-items:center}.ntuBadge{width:64px;flex:none;filter:drop-shadow(0 3px #242340)}@media(max-width:900px){.ntuBadge{width:47px}#weather{max-width:98px}}@media(max-width:525px){.ntuBadge{width:42px}#weather{max-width:95px}}</style><nav><svg class="ntuBadge" role="img" aria-label="NTU" viewBox="0 0 27 15"><rect x=".5" y=".5" width="26" height="14" rx="2" fill="#172e59" stroke="#242340"/><path fill="#fff6d8" d="M5 3h1v1h-1zM9 3h1v1h-1zM11 3h1v1h-1zM12 3h1v1h-1zM13 3h1v1h-1zM14 3h1v1h-1zM15 3h1v1h-1zM17 3h1v1h-1zM21 3h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1zM9 4h1v1h-1zM13 4h1v1h-1zM17 4h1v1h-1zM21 4h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM9 5h1v1h-1zM13 5h1v1h-1zM17 5h1v1h-1zM21 5h1v1h-1zM5 6h1v1h-1zM7 6h1v1h-1zM9 6h1v1h-1zM13 6h1v1h-1zM17 6h1v1h-1zM21 6h1v1h-1zM5 7h1v1h-1zM8 7h1v1h-1zM9 7h1v1h-1zM13 7h1v1h-1zM17 7h1v1h-1zM21 7h1v1h-1zM5 8h1v1h-1zM8 8h1v1h-1zM9 8h1v1h-1zM13 8h1v1h-1zM17 8h1v1h-1zM21 8h1v1h-1zM5 9h1v1h-1zM9 9h1v1h-1zM13 9h1v1h-1zM18 9h1v1h-1zM19 9h1v1h-1zM20 9h1v1h-1z"/><path fill="#e53350" d="M1 11H26V13H1Z"/></svg><button onclick="settings()" aria-label="Menu and player settings">☰ Menu</button><button id=light onclick="switchLight()">Lighting</button><button id=weather onclick="settings()">Auto</button><button onclick="past()">▣ Past Fields</button><button onclick="rules()">ⓘ How to play</button><button onclick="board()">♜ Leaderboard</button></nav><aside></aside><button id=quick data-audio onclick="sound()">♫ Sound on</button>
 <header><h1>Merlion <span>Miles</span></h1>How well do you know NTU? Go for the rarest answer.</header>
 <main></main><div id=notice>Unofficial NTU fan game · <a style="color:inherit" href="/admin">Field desk</a> · <button onclick="contact()">Contact</button></div>
 <dialog><button id=close aria-label=Close onclick="this.parentNode.close()">✕</button><section></section></dialog>
@@ -84,45 +84,117 @@ let speed=130+i%83,y=(i*177.7+t*speed)%(H+16)-8,x=(i*133.31-y*.24)%W
 for(let j=0;j<3;j++)box(x-j,y+j*3,1,3,'#d7f7ff80')
 if(i%4===0){let p=(t*1.6+i*.17)%1;box(i*47%W,H*(W<460?.65:.81)+i*71%(H*.15),Math.ceil(8*p),1,'rgba(185,231,255,'+(1-p)+')')}
 }}
+let lighting='Auto',phase,horizon,smallView
+const lights=['Auto','Day','Sunset','Night']
+function currentLight(){
+ const hour=(new Date().getUTCHours()+8)%24
+ return lighting==='Auto'?(hour<6||hour>=19?'Night':hour<17?'Day':'Sunset'):lighting
+}
+const colors={
+ Day:['#278bd0','#84dcfa','#fff6c8','#fffbe4','#c4e7ee','#659eae','#43bacc','#145181'],
+ Sunset:['#514c9d','#f68a85','#ffdf8b','#ffdfa1','#f49381','#aa6077','#e7927c','#543a72'],
+ Night:['#0c1544','#353685','#ac73a7','#6766a2','#4b4882','#3c386b','#454085','#0a173e']
+}
+function skyFrame(t){
+ let night=phase==='Night',p=colors[phase],s=horizon
+ let grad=ctx.createLinearGradient(0,0,0,s)
+ ;[0,.64,1].forEach((v,j)=>grad.addColorStop(v,p[j]));box(0,0,W,s,grad)
+ if(night)for(let j=1;j<W*.38;j++){
+ let x=j*137.813%W,y=j*83.72%(s*.81);ctx.globalAlpha=.68+.24*Math.sin(j+t*2)
+ box(x,y,1,1,'#fff7cd');if(j%12===0){box(x-1,y,3,1,'white');box(x,y-1,1,3,'white')}}
+ ctx.globalAlpha=1
+ let x=W*(smallView?.21:.235),y=s*(night?.49:phase==='Day'?.47:.71)
+ if(!wet){
+ let r=Math.floor(Math.min(21,W*.044));for(let k=5;k>0;k--)oval(x,y,r+k*5,r+k*5,night?'#98dcff13':'#ffe99623')
+ oval(x,y,r,r,night?'#fff6ce':'#fffad6')
+ if(night){for(let [a,b,l] of [[-.48,.12,.21],[.28,-.49,.18],[.38,.24,.11],[-.12,.55,.12]])oval(x+r*a,y+r*b,Math.round(r*l),Math.round(r*l),'#ebd7b2')}
+ }
+ for(let j=0;j<(wet?29:13);j++){
+ let xx=(j*121+t*(1+j%3)*.85)%(W+154)-100,yy=s*(.12+(j*47%69)/100)
+ ctx.globalAlpha=night?.42:.79
+ for(let a=0;a<9;a++){let h=Math.floor((1+Math.cos((a-4)*.71))*(4+j%5)+2+Math.sin(j*a)*2)
+ box(xx+a*8,yy-h,12,h+1,wet?'#73819d':p[4]);box(xx+a*8,yy-h,12,Math.ceil(h*.52),wet?'#a1afbd':p[3])}
+ box(xx-5,yy,87,2,p[4]);box(xx+24,yy+4,33,1,p[3])
+ }
+ ctx.globalAlpha=1
+ if(!wet&&!night)for(let i=0;i<4;i++){
+ let x=(t*10+i*13)%(W+150)-68,y=s*.49+Math.sin(i*2)*7+Math.cos(t*.62)*3
+ for(let k=-3;k<=3;k++)box(x+k,y-Math.abs(k)*Math.sin(t*4+i)*.8,1,1,'#393357')}
+}
+function animateLake(t){
+ let s=horizon,night=phase==='Night',p=colors[phase]
+ ctx.globalAlpha=wet?.18:.37
+ for(let k=0;k<H-s-12;k+=2){
+ let dx=Math.round((2+k*.055)*(Math.sin(t*1.7+k*.57)+Math.cos(t+k*.43)))
+ ctx.drawImage(bg,0,Math.max(0,s-4-k*2),W,2,dx,s+5+k,W,2)}
+ ctx.globalAlpha=1
+ for(let j=1;j<W*.36;j++){
+ let y=(j*71.82)%(H-s-11),x=j*91.728%W+Math.sin(j+t*.8)*4
+ let glow=!wet&&Math.abs(x-W*(smallView?.21:.235))<8+y*.48
+ ctx.globalAlpha=.38+.29*Math.sin(j+t*2)
+ box(x,s+6+y,glow?10:5,1,glow?'#ffefb5':night?'#8fbbff':'#c7ffff')}
+ ctx.globalAlpha=1
+ if(night&&!wet)for(let j=0;j<28;j++){let x=(j*83.67)%W+6*Math.sin(t+j),y=s-6-j%6*5+4*Math.cos(t*.8+j)
+ ctx.globalAlpha=.5+.49*Math.sin(t*2+j);box(x-1,y-1,3,3,'#ffbd4955');box(x,y,1,1,'#fff599')}
+ ctx.globalAlpha=1
+}
+function palms(t){
+ for(let [x,dir] of [[W*.045,1],[W*.977,-1]]){
+ let h=Math.round(Math.min(horizon*.49,W*.23)),y=horizon-h,col=phase==='Night'?'#101837':'#193747'
+ for(let i=0;i<h;i++){let u=x-dir*12*Math.sin(i/h*1.5);box(u,y+i,3+Math.floor(i/h*4),1,col);if(i%6===0)box(u+1,y+i,3,1,'#986457')}
+ for(let a=-4;a<=4;a++){
+ let l=Math.min(53,W*.09),dx=Math.sign(a||1)*(.36+Math.abs(a)*.16)
+ for(let i=0;i<l;i++){
+ let v=i/l,u=x+dx*i,b=y+v*(Math.abs(a)*15-65)+v*v*32+Math.sin(t*1.4+a)*v*2
+ box(u,b,2,Math.ceil(2+5*Math.sin(v*3.14)),col)
+ if(i%3!==0)box(u,b,2,2,phase==='Night'?'#304268':'#469069')
+ if(i%3===0)box(u,b+3,1,Math.round(8*Math.sin(v*3)),col)
+ }}}
+}
 function scene(){
 seed=124;W=c.width=bg.width=Math.max(240,Math.round(innerWidth/Math.max(1.6,innerHeight/360)));H=c.height=bg.height=Math.round(innerHeight/innerWidth*W)
-let sky=ctx.createLinearGradient(0,0,0,H*.7);(wet?['#202e55','#42547c','#7387a6','#98adc2','#b7c8d1']:['#505799','#a481ba','#f69a8b','#ffce8a','#fff1ad']).forEach((s,i)=>sky.addColorStop(i/4,s));box(0,0,W,H,sky)
-if(!wet)for(let i=0;i<W/3;i++){let x=rand()*W,y=rand()*H*.42;box(x,y,1,1,'#fff4cc');if(i%10===0){box(x-1,y,3,1,'#fff4cc');box(x,y-1,1,3,'#fff4cc')}}
-let small=W<460,shore=Math.round(H*(small?.61:.76)),sunX=W*.26
-if(!wet)for(let r of [44,36,29,23])oval(sunX,shore-71,r,r,r===23?'#fffed1':'#ffe78742')
-for(let i=0;i<(wet?42:14);i++){let x=rand()*W,y=H*(.14+rand()*.42);for(let j=0;j<5;j++){let h=Math.floor(rand()*7)+2;box(x+j*9,y-h,16,h,wet?'#657896':'#ffc79e');box(x+j*9,y-h,16,2,wet?'#889ab3':'#ffe6b9')}box(x-8,y,74,2,wet?'#647590':'#ffdfb0');box(x+13,y+4,34,1,wet?'#879bb6':'#ffd8ae')}
-for(let i=0;i<W;i+=5){let y=shore-28-rand()*24;box(i,y,9,shore-y,'#a56683');for(let j=y+3;j<shore;j+=4)box(i+2,j,2,1,'#f5a285')}
+phase=currentLight()
+let p=colors[phase],night=phase==='Night',daylight=phase==='Day',small=smallView=W<460,shore=horizon=Math.round(H*(small?.6:.76)),sunX=W*.235
+$('#light').textContent=(lighting==='Auto'?'SG · ':'')+phase+' ▾'
+for(let i=0;i<W;i+=5){let y=shore-28-rand()*24;box(i,y,9,shore-y,p[5]);for(let j=y+3;j<shore;j+=4)box(i+2,j,2,1,night?'#ffce7c':p[3])}
 function tree(x,y,r,p){for(let k=0;k<24;k++){let a=rand()*6.28,b=rand()*r,u=x+b*Math.cos(a),v=y+b*Math.sin(a)*.72,l=Math.ceil(r*(.19+rand()*.33))
 oval(u,v,l,l,p[0]);oval(u,v-2,l-1,l-2,p[1]);oval(u-1,v-l*.4,l-2,Math.floor(l*.56),p[2]);for(let j=0;j<l;j++)box(u+rand()*l-l*.5,v-l+rand()*4,2,1,p[3])}}
 let bush=['#24203f','#423057','#863e66','#ce6361'],leaf=['#272046','#743258','#ce514e','#ff9b53']
+if(daylight){bush=['#153d51','#19645f','#318f66','#96cc70'];leaf=['#104255','#236953','#5caa55','#c4dc71']}
+if(night){bush=['#141938','#232355','#35427a','#7569a0'];leaf=bush}
 for(let x=0;x<W;x+=22)tree(x,shore-15,21,bush)
-ctx.save();ctx.translate(Math.floor(W*(small?.73:.76)),shore);let s=Math.min(H/335,W/355);ctx.scale(s,s)
-box(-78,-111,156,106,'#462940')
-for(let j=0;j<9;j++){box(-80,-112+j*12,160,3,'#a45a51');for(let k=-75;k<78;k+=5)box(k,-109+j*12,2,6,rand()>.55?'#ffbd68':'#764050')}
+ctx.save();ctx.translate(Math.floor(W*(small?.73:.76)),shore);let s=Math.min(H/335,W/355,smallView?H/465:1.3);ctx.scale(s,s)
+box(-64,-111,128,106,'#462940')
+for(let j=0;j<9;j++){box(-73+j,-112+j*12,146-2*j,3,'#a45a51');for(let k=-71+j;k<72-j;k+=5)box(k,-109+j*12,2,6,rand()>.55?'#ffbd68':'#764050')}
 function tower(x,y,r){
 for(let j=0;j<11&&y+j*13<-5;j++){
-let w=r-Math.floor(j*.95),v=y+j*13
+let depth=Math.min(1,j*13/(-y-12)),w=Math.round(r*(1-.43*Math.pow(depth,1.45))),v=y+j*13
 for(let a=-w;a<=w;a++){
-let q=a/w,b=Math.round(4*(1-q*q)),m=x+a,n=v+b
+let q=a/w,b=Math.round(5*(1-q*q)),m=Math.round(x*(1-.145*depth))+a,n=v+b
 box(m,n,1,13,'#412539')
 let col=q<-.92?'#b35c48':q<-.65?'#ffbd76':q<-.32?'#f59461':q<.18?'#d96e50':q<.5?'#ae4e48':q<.74?'#853a46':'#602d43'
+if(night)col=q<-.5?'#986483':q<.2?'#72466a':q<.6?'#4b315b':'#332449'
+if(daylight)col=q<-.65?'#fcd498':q<-.2?'#e8ac7b':q<.35?'#c58161':q<.7?'#975f58':'#6f474c'
 box(m,n,1,11,col);box(m,n,1,1,q<.3?'#ffd487':'#b95e54');box(m,n+10,1,1,'#6a2b4088')
 for(let h=0;h<3;h++)box(m,n+3+3*h,1,1,rand()>.35?'#6c243b44':'#ffdb892e')
 if(a%8===0)box(m,n+1,1,9,'#71344933')
+if(Math.abs(q)<.82&&a%6!==0){box(m,n+9,1,3,'#27253c');if(night&&Math.sin(Math.floor(a/6)*39+j*7+x)>-.23)box(m,n+9,1,2,'#ffcd68')}
 if(!j){box(m,n-4,1,4,'#3d2941');if(a%4===0)box(m,n-8,1,5,'#3d2941');box(m,n-8,1,1,'#4b2a42');if(rand()>.55)box(m,n-5-rand()*3,2,4,'#687344')}
 }}
 }
 tower(-65,-106,28);tower(59,-127,32);tower(-11,-145,34);tower(-42,-117,28);tower(24,-122,29);tower(76,-95,26);tower(-2,-97,27)
+for(let [x,y,r] of [[-65,-106,22],[-11,-145,32],[59,-127,28],[-42,-117,27],[24,-122,27],[76,-95,24],[-2,-97,25]]){
+ for(let a=-r;a<r;a+=2){let h=1+Math.floor(rand()*5),v=y-6+Math.round(4*(1-a*a/r/r));box(x+a,v-h,3,h,night?'#132841':'#2c5b45');box(x+a,v-h,2,2,night?'#37706c':'#93b953')
+ if(rand()<.17)for(let j=0;j<rand()*10+4;j++)box(x+a+j%2,v+j,2,1,night?'#214750':'#587a38')}}
 ctx.restore()
 for(let x=0;x<W;x+=16)tree(x,shore-5,10,bush)
 for(let x of [0,W]){box(x-9,shore-110,18,117,'#30203e');tree(x,shore-87,44,bush);tree(x,shore-126,47,leaf);tree(x,shore-157,36,leaf)}
 box(0,shore,W,H,'#442945');box(0,shore+3,W,H,'#ffb571')
-let lake=ctx.createLinearGradient(0,shore,0,H);lake.addColorStop(0,'#c57887');lake.addColorStop(.5,'#775789');lake.addColorStop(1,'#282449');box(0,shore+5,W,H,lake)
-for(let i=0;i<W*2;i++){let y=shore+6+rand()*(H-shore),x=rand()*W;box(x,y,rand()*11+1,1,Math.abs(x-sunX)<rand()*45?'#ffcd81':rand()>.5?'#ffc0aa55':'#30204a66')}
+let lake=ctx.createLinearGradient(0,shore,0,H);lake.addColorStop(0,p[6]);lake.addColorStop(1,p[7]);box(0,shore+5,W,H,lake)
 for(let x=0;x<W;x+=12)tree(x,H+8+Math.sin(x*.023)*6,14,['#191833','#242041','#39254c','#884165'])
 if(wet){box(0,0,W,H,'#142b5680');box(0,shore+4,W,H,'#18517973')}
 bg.getContext('2d').drawImage(c,0,0)
-scale=Math.min(W/465,H/330,1.45);X=Math.round(W*(small?.18:.124));Y=shore+Math.round(13*scale)
+scale=1.08*Math.min(W/465,H/330,1.45);X=Math.round(W*(small?.18:.124));Y=shore+Math.round(13*scale)
 }
 function lion(){
 ctx.save();ctx.translate(X,Y);ctx.scale(scale,scale)
@@ -159,7 +231,8 @@ sprite([
 '011111111111111111111100'], -26,-62)
 ctx.restore()}
 function frame(){
-ctx.drawImage(bg,0,0);lion();if(wet)drizzle()
+let clock=performance.now()/1000
+skyFrame(clock);ctx.drawImage(bg,0,0);animateLake(clock);palms(clock);lion();if(wet)drizzle()
 let t=performance.now()/1000,age=t-start,active=jet&&age<4
 if(document.body.className&&!active)return
 let x=X+17*scale,y=Y-39*scale,len=active?(W-x-15)*jet/100:W*.084
@@ -167,7 +240,11 @@ for(let i=0;i<len;i++){let u=i/len;if(active&&(u>age*1.6||u<(age-3)*1.6))continu
 box(x+i,h,2,4,'#3484ca');box(x+i,h,2,2,'#78eeee');if((i-Math.floor(t*60))%13<4)box(x+i,h,2,1,'#fffde2')}
 if(!active||age>.63)for(let i=0;i<23;i++){let u=(t*1.7+i*.17)%1;box(x+len+Math.sin(i*8)*u*17*scale,Y+3*scale-48*u*(1-u)*scale,2,2,active&&jet===100?['#fff','#ffe155','#fa6e93'][i%3]:'#afffff')}
 }
-scene();
+function switchLight(){
+ show('<h2>Campus lighting</h2><p>Auto follows Singapore time.</p>'+lights.map((l,j)=>'<button class=chip aria-pressed="'+(lighting===l)+'" onclick="setLight('+j+')">'+l+'</button>').join('')+'<article>Weather<br>'+['Auto','Sunny','Rain'].map((m,j)=>'<button class=chip aria-pressed="'+(mode===m)+'" onclick="choose('+j+');modal.close()">'+m+'</button>').join('')+'</article>')
+}
+function setLight(j){lighting=lights[j];modal.close();scene();frame()}
+scene();setInterval(()=>{if(phase!==currentLight())scene()},30000)
 let mode=location.hash==='#rain'?'Rain':localStorage.sky||'Auto'
 applyMode();setInterval(()=>{if(mode==='Auto')updateSky()},300000)
 onresize=()=>{scene();frame()};setInterval(frame,50);frame()
