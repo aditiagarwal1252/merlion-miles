@@ -1,0 +1,63 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Field desk · Merlion Miles</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1150px;padding:24px;background:linear-gradient(#817abd,#ffc198 450px,#f5dfbf);color:#25213e;font:15px system-ui;min-height:100vh}header,nav,.bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}header{color:#fff5d8;text-shadow:2px 2px #25213e}h1,h2,h3,button,a{font-family:monospace}h1{font-size:34px;margin:8px 0}h2{margin-top:0}nav{justify-content:start;margin:22px 0}a,button,section,aside{background:#fff8e4;color:inherit;border:2px solid #25213e;border-radius:10px;box-shadow:0 3px #25213e}a,button{font-weight:bold;font-size:14px;padding:10px;cursor:pointer;text-decoration:none;color:#25213e;text-shadow:none}button:hover,button.on,.go{background:#ff9265}section,aside{padding:20px}aside{align-self:start}main{display:grid;grid-template-columns:275px 1fr;gap:18px}article{border-top:1px dashed #b59476;padding:14px 0}input,textarea,select{width:100%;font:inherit;color:inherit;padding:10px;border:1px solid #a59986;border-radius:6px;background:#fffefa;margin:6px 0}textarea{resize:vertical}label{font-weight:600;font-size:13px}small{color:#63566b}aside button{display:flex;justify-content:space-between;width:100%;margin:8px 0;box-shadow:none;font-size:12px}aside button.ready{background:#b1e6cd}aside button.on{outline:3px solid #f67246}strong{color:#81353a}#msg:not(:empty){position:sticky;top:8px;z-index:3;background:#25213e;color:white;padding:12px;border-radius:8px;margin-bottom:10px}section:only-child{grid-column:1/-1}footer{position:sticky;bottom:8px;background:#fff8e4;padding:12px;border:2px solid;border-radius:8px;display:flex;gap:10px;justify-content:end}p{line-height:1.5} @media(max-width:720px){main{grid-template-columns:1fr}aside{max-height:220px;overflow:auto}body{padding:12px}}
+</style>
+<header><div>MERLION MILES &nbsp; / &nbsp; NTU<h1>Field desk</h1></div><div id=who></div><a href="/">Play game ↗</a></header>
+<nav></nav><div id=msg role=status></div><main></main>
+<script>
+const $=s=>document.querySelector(s),out=$('main'),esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),date=n=>new Date(n*864e5).toISOString().slice(0,10)
+let data,n,dirty=false,rev,tab=0
+async function api(url,b={}){
+ const r=await fetch('/'+url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})
+ if(r.status===401){login();throw Error('Enter your private key to continue.')}
+ let v=await r.json();if(!r.ok)throw Error(v.error);return v
+}
+window.onunhandledrejection=e=>$('#msg').textContent=e.reason.message
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=true}}
+function login(){
+ $('nav').innerHTML=$('#who').innerHTML=''
+ out.innerHTML='<section><h2>Editor sign-in</h2><form><label>Private sign-in key<input type=password required autocomplete=current-password></label><button>Sign in</button></form></section>'
+ $('form').onsubmit=async e=>{e.preventDefault();await api('login',{key:$('input').value});load()}
+}
+async function load(){
+ data=await api('desk');n=Math.max(n||0,data.now+1)
+ $('#who').innerHTML=data.preview?'Local preview · this Mac only':esc(data.user)+' <button onclick="logout()">Sign out</button>'
+ render()
+}
+async function logout(){if(!leave())return;await api('logout');login()}
+function leave(){if(dirty&&!confirm('Discard unsaved changes?'))return false;dirty=false;return true}
+function go(t,k=n){if(!leave())return;tab=t;n=k;render()}
+function render(){
+ $('#msg').textContent=''
+ $('nav').innerHTML=['Schedule','Suggestions ('+data.ideas.length+')','Analytics','Moderation'].map((v,i)=>'<button class="'+(i===tab?'on':'')+'" onclick="go('+i+')">'+v+'</button>').join('')
+ if(tab===0)return edit()
+ let rows=''
+ if(tab===1)rows=data.ideas.map(v=>'<article>'+esc(v.body)+'<p>'+date(v.day)+'</p><button onclick="useIdea('+v.id+')">Use in next empty slot</button> <button onclick="change(1,'+v.id+')">Mark reviewed</button></article>').join('')||'No new ideas yet.'
+ if(tab===2){
+ for(let k=data.now;k>data.now-7;k--){const count=data.starts.find(x=>x.day===k)?.count||0,done=data.players.filter(x=>x.day===k).length;rows+='<article>'+date(k)+' · '+count+' started · '+done+' finished · '+(count?Math.round(100*done/count):0)+'% complete</article>'}
+ rows+='<h3>Yesterday’s most popular answers</h3>'+data.previous.map(([q,a],i)=>{let top=Object.entries(data.counts[i]).sort((a,b)=>b[1]-a[1])[0];return '<p>'+esc(q)+' · '+(top?esc(a.split(',')[top[0]].split('|')[0])+' × '+top[1]:'No answers')+'</p>'}).join('')
+ }
+ if(tab===3)rows=data.players.map(p=>'<article class=bar>'+date(p.day)+' · '+esc(p.name)+'<button onclick="change(3,'+p.num+','+!p.hidden+')">'+(p.hidden?'Restore name':'Hide name')+'</button></article>').join('')||'No completed games yet.'
+ out.innerHTML='<section><h2>'+['','Suggestions for '+date(n),'Last seven days','Player names'][tab]+'</h2>'+rows+'</section>'
+}
+function useIdea(id){let text=data.ideas.find(v=>v.id===id).body;go(0);let el=[...document.querySelectorAll('.prompt')].find(el=>!el.value);if(!el)return $('#msg').textContent='All slots are filled. Choose another day.';el.value=text;el.focus();dirty=true}
+async function change(t,id,hidden){await api(t===1?'review':'hide',{id,hidden});await load()}
+const field=k=>data.fields.find(f=>f.day===k)
+function edit(){
+ let f=field(n),items=f?JSON.parse(f.items):Array.from({length:5},()=>['','']);rev=f?.rev||0
+ let list=''
+ for(let k=Math.max(data.now+1,n-3),end=k+10;k<end&&k<=data.now+365;k++){
+ let v=field(k);list+='<button class="'+(k===n?'on ':'')+(v?.status==='Scheduled'?'ready':'')+'" onclick="go(0,'+k+')">'+date(k).slice(5)+' <span>'+(v?v.status+' '+JSON.parse(v.items).filter(([q,a])=>q&&a).length+'/5':'Backup')+'</span></button>'}
+ out.innerHTML='<aside><h2>Upcoming</h2><label>Jump to date<input type=date min="'+date(data.now+1)+'" max="'+date(data.now+365)+'" value="'+date(n)+'" onchange="if(this.value&&this.validity.valid)go(0,this.valueAsNumber/864e5)"></label>'+list+'<small>Singapore time · Backup questions run automatically on unscheduled days.</small></aside><section><h2>'+date(n)+' · '+(f?f.status:'New field')+'</h2><strong>'+(f?'Last saved by '+esc(f.author):'Five prompts · 25 seconds each')+'</strong><p>One answer per line. Separate alternate spellings with a vertical bar, like <b>Hall 16 | 16 | Hall XVI</b>. Include at least two answers per prompt.</p><button onclick="fillBank()">Fill empty slots from backup bank</button>'+items.map(([q,a],i)=>'<article><h3>Question 0'+(i+1)+'</h3><label>Prompt<input class=prompt maxlength=200 value="'+esc(q)+'"></label><label>Accepted answers and aliases<textarea rows=4>'+esc(a.split(',').join('\n'))+'</textarea></label></article>').join('')+'<footer><button onclick="saveField(false)">'+(f?.status==='Scheduled'?'Unschedule to draft':'Save draft')+'</button><button class=go onclick="saveField(true)">Schedule for midnight</button></footer></section>'
+ $('section').oninput=()=>dirty=true
+}
+function fillBank(){
+ let qs=[...document.querySelectorAll('.prompt')],used=qs.map(x=>x.value),bank=data.bank.filter(([q])=>!used.includes(q))
+ qs.forEach((el,i)=>{let a=document.querySelectorAll('textarea')[i];if(!el.value&&!a.value&&bank.length){let [q,v]=bank.splice(n%bank.length,1)[0];el.value=q;a.value=v.split(',').join('\n');dirty=true}})
+}
+async function saveField(ready){
+ let items=[...document.querySelectorAll('.prompt')].map((el,i)=>{let a=document.querySelectorAll('textarea')[i].value;if(a.includes(','))throw Error('Use new lines instead of commas.');return [el.value.trim(),a.split('\n').map(s=>s.trim()).filter(Boolean).join(',')]})
+ await api('save',{day:n,items,rev,status:ready?'Scheduled':'Draft'});dirty=false;await load();$('#msg').textContent=ready?'Scheduled for '+date(n)+' at 00:00 SGT.':'Draft saved. This date will use backup questions until scheduled.';scrollTo(0,0)
+}
+load()
+</script>
