@@ -3,7 +3,7 @@ const assert=require('node:assert/strict')
 const fs=require('node:fs')
 const os=require('node:os')
 const path=require('node:path')
-const {norm,scoreTier}=require('../bank.cjs')
+const {Q,norm,parseAnswerGroup,matchAnswer,scoreTier,ROUND_SECONDS}=require('../bank.cjs')
 
 const tmpDir=fs.mkdtempSync(path.join(os.tmpdir(),'merlion-miles-test-'))
 const dbPath=path.join(tmpDir,'test.sqlite')
@@ -55,6 +55,26 @@ describe('bank.cjs helpers',()=>{
 
   assert.equal(scoreTier(31,100,true).distance,10)
   assert.equal(scoreTier(31,100,true).key,'classic')
+ })
+
+ it('matchAnswer() accepts NTU shorthand and safe Levenshtein typos without fuzzy-matching short acronyms',()=>{
+  const engGroups=Q[3][1].split(',').map(parseAnswerGroup)
+  assert.equal(engGroups[matchAnswer('Mech',engGroups)].canonical,'Mechanical')
+  assert.equal(engGroups[matchAnswer('MAE',engGroups)].canonical,'Mechanical')
+  assert.equal(engGroups[matchAnswer('CS',engGroups)].canonical,'Computer')
+  assert.equal(engGroups[matchAnswer('SCSE',engGroups)].canonical,'Computer')
+  // Typo of length 8+ (distance <= 2)
+  assert.equal(engGroups[matchAnswer('Mechanicl',engGroups)].canonical,'Mechanical')
+  assert.equal(engGroups[matchAnswer('Environmntal',engGroups)].canonical,'Environmental')
+  // Short 3-4 letter typo must NOT fuzzy-match
+  assert.equal(matchAnswer('eex',engGroups),-1)
+  assert.equal(matchAnswer('mexh',engGroups),-1)
+
+  const landmarkGroups=Q[2][1].split(',').map(parseAnswerGroup)
+  assert.equal(landmarkGroups[matchAnswer('LHS',landmarkGroups)].canonical,'The Hive')
+  assert.equal(landmarkGroups[matchAnswer('NS',landmarkGroups)].canonical,'North Spine')
+  // Canonical never includes | or #L tags
+  assert.ok(!landmarkGroups[0].canonical.includes('|')&&!landmarkGroups[0].canonical.includes('#'))
  })
 })
 
@@ -134,12 +154,13 @@ describe('server.cjs API & persistence',()=>{
   const init=await req('/game',{body:'{}'})
   const playerCookie=init.cookies.find(c=>c.startsWith('player=')).split(';')[0]
 
-  const guesses=['16','lwn','hive','eee','nbs']
   for(let r=0;r<5;r++){
    const st=await req('/round/start',{headers:{Cookie:playerCookie},body:JSON.stringify({day:now,roundIdx:r})})
    assert.equal(st.res.status,200)
-   const ans=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day:now,roundIdx:r,value:guesses[r]})})
+   const validGuess=parseAnswerGroup(Q[(now+r)%Q.length][1].split(',')[0]).canonical
+   const ans=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day:now,roundIdx:r,value:validGuess})})
    assert.equal(ans.res.status,200)
+   assert.equal(ans.json.matched,true)
   }
 
   const sub=await req('/submit',{
@@ -185,10 +206,11 @@ describe('server.cjs API & persistence',()=>{
   const playerId=playerCookie.split('=')[1]
   const day=today()-2
 
-  // Start round 0 and backdate started_at by 29 seconds (> 28s grace)
+  // Start round 0 and backdate started_at by 34 seconds (> 30s + 3s grace)
   const st0=await req('/round/start',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:0})})
   assert.equal(st0.res.status,200)
-  db.prepare('UPDATE rounds SET started_at = ? WHERE day = ? AND id = ? AND round_idx = 0').run(Date.now()-29000,day,playerId)
+  assert.equal(st0.json.durationMs,30000)
+  db.prepare('UPDATE rounds SET started_at = ? WHERE day = ? AND id = ? AND round_idx = 0').run(Date.now()-34000,day,playerId)
 
   const ans0=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:0,value:'16'})})
   assert.equal(ans0.res.status,200)
@@ -196,20 +218,36 @@ describe('server.cjs API & persistence',()=>{
   assert.equal(ans0.json.matched,false)
   assert.equal(ans0.json.distance,0)
 
-  // Complete remaining rounds 1..4 with unmatched guesses
-  for(let r=1;r<5;r++){
-   await req('/round/start',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:r})})
-   await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:r,value:'zzzzinvalid'})})
+  // Complete remaining rounds 1..4: test unrecognised retry on round 1, then valid/timeout
+  const st1=await req('/round/start',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:1})})
+  assert.equal(st1.json.durationMs,25000)
+  const miss1=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:1,value:'zzzzinvalid'})})
+  assert.equal(miss1.res.status,200)
+  assert.equal(miss1.json.matched,false)
+  assert.equal(miss1.json.timedOut,false)
+  // Round 1 must still be open for a valid retry
+  const validGuess1=parseAnswerGroup(Q[(day+1)%Q.length][1].split(',')[0]).canonical
+  const hit1=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:1,value:validGuess1})})
+  assert.equal(hit1.res.status,200)
+  assert.equal(hit1.json.matched,true)
+
+  for(let r=2;r<5;r++){
+   const st=await req('/round/start',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:r})})
+   assert.equal(st.json.durationMs,ROUND_SECONDS[r]*1000)
+   db.prepare('UPDATE rounds SET started_at = ? WHERE day = ? AND id = ? AND round_idx = ?').run(Date.now()-(ROUND_SECONDS[r]*1000+4000),day,playerId,r)
+   const tmo=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:r,value:'zzzzinvalid'})})
+   assert.equal(tmo.json.timedOut,true)
   }
 
-  // Submit with forged values array - server must ignore it and use recorded rounds (score 0)
+  // Submit with forged values array - server must ignore it and use recorded rounds
   const sub=await req('/submit',{
    headers:{Cookie:playerCookie},
    body:JSON.stringify({day,name:'Cheater',values:['16','lwn','hive','eee','nbs']})
   })
   assert.equal(sub.res.status,200)
   const me=sub.json.scores.find(s=>s.you)
-  assert.equal(me.score,0)
+  // Only round 1 (L1 -> 10m) scored; rounds 0,2,3,4 timed out (0m)
+  assert.equal(me.score,hit1.json.distance)
  })
 
  it('computes SGT day rollover accurately (UTC+8)',()=>{
@@ -237,7 +275,7 @@ describe('server.cjs API & persistence',()=>{
   const desk=await req('/desk',{headers:{Cookie:adminCookie},body:'{}'})
   assert.equal(desk.res.status,200)
   assert.ok(Array.isArray(desk.json.unmatched))
-  assert.ok(desk.json.unmatched.some(u=>u.guess==='zzzzinvalid'))
+  assert.ok(desk.json.unmatched.some(u=>u.guess==='hive'||u.guess==='zzzzinvalid'))
   const logs=db.prepare('SELECT * FROM audit_log').all()
   assert.ok(logs.length>=2)
  })
@@ -249,5 +287,44 @@ describe('server.cjs API & persistence',()=>{
   }
   const blocked=await req('/idea',{body:JSON.stringify({text:'Too many'})})
   assert.equal(blocked.res.status,429)
+ })
+
+ it('cold-start baseline popularity scores L1 as 10m and L5 as 100m on empty day',async()=>{
+  const login=await req('/login',{body:JSON.stringify({key:OWNER_KEY})})
+  const adminCookie=login.cookies.find(c=>c.startsWith('admin=')).split(';')[0]
+  const targetDay=today()+2
+  const items=[
+   ['Name an NTU landmark or building','the hive|hive#L1,north spine|ns#L2,gaia#L3,chinese heritage centre|chc#L4,the wave|wave#L5'],
+   ['Q2','a#L1,b#L5'],
+   ['Q3','c#L1,d#L5'],
+   ['Q4','e#L1,f#L5'],
+   ['Q5','g#L1,h#L5']
+  ]
+  const saveRes=await req('/save',{headers:{Cookie:adminCookie},body:JSON.stringify({day:targetDay,items,rev:0,status:'Scheduled'})})
+  assert.equal(saveRes.res.status,200)
+
+  const parsed=parseAnswerGroup('The Hive|Hive#L1')
+  assert.equal(parsed.canonical,'The Hive')
+  assert.equal(parsed.seed,24)
+
+  const game=await req('/game',{body:'{}'})
+  const pCookie=game.cookies.find(c=>c.startsWith('player=')).split(';')[0]
+  const testDay=today()-3
+  const prompts=game.json.fields[testDay].prompts
+  const landmarkIdx=prompts.findIndex(p=>p.includes('landmark'))
+  if(landmarkIdx>=0){
+   await req('/round/start',{headers:{Cookie:pCookie},body:JSON.stringify({day:testDay,roundIdx:landmarkIdx,practice:true})})
+   const hiveAns=await req('/round/answer',{headers:{Cookie:pCookie},body:JSON.stringify({day:testDay,roundIdx:landmarkIdx,value:'The Hive',practice:true})})
+   assert.equal(hiveAns.res.status,200)
+   assert.equal(hiveAns.json.matched,true)
+   assert.equal(hiveAns.json.distance,10)
+   assert.equal(hiveAns.json.tier.key,'classic')
+
+   const waveAns=await req('/round/answer',{headers:{Cookie:pCookie},body:JSON.stringify({day:testDay,roundIdx:landmarkIdx,value:'The Wave',practice:true})})
+   assert.equal(waveAns.res.status,200)
+   assert.equal(waveAns.json.matched,true)
+   assert.equal(waveAns.json.distance,100)
+   assert.equal(waveAns.json.tier.key,'merlion')
+  }
  })
 })

@@ -1,6 +1,6 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto')
 const {DatabaseSync}=require('node:sqlite')
-const {Q,norm,scoreTier}=require('./bank.cjs')
+const {Q,ROUND_SECONDS,norm,parseAnswerGroup,promptSeeds,matchAnswer,TIERS,scoreTier}=require('./bank.cjs')
 
 class HttpError extends Error{
  constructor(status,message){super(message);this.status=status}
@@ -49,6 +49,14 @@ CREATE TABLE IF NOT EXISTS audit_log(
  target TEXT NOT NULL,
  created_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+CREATE TABLE IF NOT EXISTS unmatched_guesses(
+ day INTEGER NOT NULL,
+ prompt_idx INTEGER NOT NULL,
+ norm_guess TEXT NOT NULL,
+ raw_sample TEXT NOT NULL,
+ count INTEGER NOT NULL DEFAULT 1,
+ PRIMARY KEY(day,prompt_idx,norm_guess)
+);
 `)
 
 const all=(sql,...v)=>db.prepare(sql).all(...v)
@@ -89,6 +97,8 @@ const pick=n=>{
 
 function ranking(n,id){
  const qs=pick(n),rows=all('SELECT play_id AS num,* FROM plays WHERE day=?',n),counts=qs.map(()=>({}))
+ const seedWeights=qs.map(([,a])=>promptSeeds(a))
+ const seedTotals=seedWeights.map(sw=>sw.reduce((s,w)=>s+w,0))
  for(const r of rows){
   r.a=JSON.parse(r.answers)
   r.a.forEach((j,i)=>{if(j>=0)counts[i][j]=(counts[i][j]||0)+1})
@@ -96,7 +106,8 @@ function ranking(n,id){
  const scores=rows.map(r=>{
   const points=r.a.map((j,i)=>{
    if(j<0)return 0
-   return scoreTier(counts[i][j],rows.length,true).distance
+   const realCount=counts[i][j]||0,seedWeight=seedWeights[i][j]||0
+   return scoreTier(realCount+seedWeight,rows.length+seedTotals[i],true,realCount,seedWeight).distance
   })
   return {
    name:r.hidden?'Anonymous Lion':r.name,
@@ -208,10 +219,10 @@ const server=http.createServer(async(req,res)=>{
     fields[k]={
      prompts:qs.map(([q])=>q),
      ...r,
-     labels:(k===now-1||played)?qs.map(([,a])=>a.split(',').map(x=>x.split('|')[0])):undefined
+     labels:(k===now-1||played)?qs.map(([,a])=>a.split(',').map(x=>parseAnswerGroup(x).canonical)):undefined
     }
    }
-   return send({now,fields})
+   return send({now,fields,roundSeconds:ROUND_SECONDS})
   }
   if(route==='/idea'){
    if(typeof b.text!=='string')fail('Enter a short question')
@@ -231,40 +242,59 @@ const server=http.createServer(async(req,res)=>{
     run('INSERT OR IGNORE INTO rounds(day,id,round_idx,started_at) VALUES(?,?,?,?)',n,id,roundIdx,startedAt)
     startedAt=one('SELECT started_at FROM rounds WHERE day=? AND id=? AND round_idx=?',n,id,roundIdx).started_at
    }
-   return send({ok:true,startedAt,durationMs:25000})
+   return send({ok:true,startedAt,durationMs:ROUND_SECONDS[roundIdx]*1000})
   }
   if(route==='/round/answer'&&valid){
    const roundIdx=b.roundIdx,practice=Boolean(b.practice)
    if(!Number.isInteger(roundIdx)||roundIdx<0||roundIdx>4)fail('Invalid round index')
    if(typeof b.value!=='string')fail('Invalid answer')
    const guess=b.value.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,80)
-   const [,answerList]=pick(n)[roundIdx],groups=answerList.split(',')
+   const [,answerList]=pick(n)[roundIdx],groups=answerList.split(',').map(parseAnswerGroup)
+   const maxMs=ROUND_SECONDS[roundIdx]*1000+3000
    let answerIdx=-1,timedOut=false
-   const matchGuess=()=>{
-    const v=norm(guess)
-    return v?groups.findIndex(x=>x.split('|').some(y=>norm(y)===v)):-1
-   }
    if(!practice){
     const row=one('SELECT started_at,answered_at FROM rounds WHERE day=? AND id=? AND round_idx=?',n,id,roundIdx)
     if(!row)fail('Round not started')
     if(row.answered_at!==null)fail('Round already answered')
     const nowMs=Date.now()
-    if(nowMs-row.started_at>28000){timedOut=true}else{answerIdx=matchGuess()}
-    run('UPDATE rounds SET answered_at=?,answer_idx=?,raw_guess=? WHERE day=? AND id=? AND round_idx=?',nowMs,answerIdx,guess,n,id,roundIdx)
+    if(nowMs-row.started_at>maxMs){
+     timedOut=true
+     run('UPDATE rounds SET answered_at=?,answer_idx=-1,raw_guess=? WHERE day=? AND id=? AND round_idx=?',nowMs,guess,n,id,roundIdx)
+    }else if(!guess){
+     return send({matched:false,timedOut:false,blank:true,message:'Type an answer'})
+    }else{
+     answerIdx=matchAnswer(guess,groups)
+     if(answerIdx<0){
+      run('UPDATE rounds SET raw_guess=? WHERE day=? AND id=? AND round_idx=?',guess,n,id,roundIdx)
+      const ng=norm(guess)
+      if(ng)run('INSERT INTO unmatched_guesses(day,prompt_idx,norm_guess,raw_sample,count) VALUES(?,?,?,?,1) ON CONFLICT(day,prompt_idx,norm_guess) DO UPDATE SET count=count+1,raw_sample=excluded.raw_sample',n,roundIdx,ng,guess)
+      return send({matched:false,timedOut:false,message:'Answer not recognised — try again!'})
+     }
+     run('UPDATE rounds SET answered_at=?,answer_idx=?,raw_guess=? WHERE day=? AND id=? AND round_idx=?',nowMs,answerIdx,guess,n,id,roundIdx)
+    }
    }else{
-    answerIdx=matchGuess()
+    if(!guess)return send({matched:false,timedOut:false,blank:true,message:'Type an answer'})
+    answerIdx=matchAnswer(guess,groups)
+    if(answerIdx<0)return send({matched:false,timedOut:false,message:'Answer not recognised — try again!'})
+   }
+   if(timedOut){
+    return send({
+     matched:false,answerIdx:-1,canonical:null,hint:groups[0]?.canonical||'',
+     distance:0,tier:TIERS.dry,timedOut:true
+    })
    }
    const r=ranking(n,id)
-   const existingCount=answerIdx>=0?(r.counts[roundIdx]?.[answerIdx]||0):0
-   const tier=scoreTier(existingCount+1,r.scores.length+1,answerIdx>=0)
+   const seeds=promptSeeds(answerList),sumSeeds=seeds.reduce((s,w)=>s+w,0)
+   const realCount=(r.counts[roundIdx]?.[answerIdx]||0)+1
+   const seedWeight=seeds[answerIdx]||0
+   const tier=scoreTier(realCount+seedWeight,r.scores.length+1+sumSeeds,true,realCount,seedWeight)
    return send({
-    matched:answerIdx>=0,
+    matched:true,
     answerIdx,
-    canonical:answerIdx>=0?groups[answerIdx].split('|')[0]:null,
-    hint:answerIdx<0?groups[0].split('|')[0]:undefined,
+    canonical:groups[answerIdx].canonical,
     distance:tier.distance,
     tier:{key:tier.key,name:tier.name,color:tier.color,flavor:tier.flavor},
-    timedOut
+    timedOut:false
    })
   }
   if(route==='/submit'&&valid){
@@ -272,7 +302,7 @@ const server=http.createServer(async(req,res)=>{
    if(rows.length!==5||rows.some((r,idx)=>r.round_idx!==idx||r.answered_at===null))fail('Complete all five rounds first')
    const answers=rows.map(r=>r.answer_idx)
    run('INSERT OR IGNORE INTO plays(day,id,name,answers) VALUES(?,?,?,?)',n,id,cleanName(b.name),JSON.stringify(answers))
-   const labels=pick(n).map(([,a])=>a.split(',').map(x=>x.split('|')[0]))
+   const labels=pick(n).map(([,a])=>a.split(',').map(x=>parseAnswerGroup(x).canonical))
    return send({...ranking(n,id),labels})
   }
   if(route==='/rename'){
@@ -289,7 +319,7 @@ const server=http.createServer(async(req,res)=>{
     ideas:all('SELECT * FROM ideas WHERE done=0 ORDER BY id DESC LIMIT 100'),
     players:all('SELECT play_id AS num,day,name,hidden FROM plays WHERE day>=? ORDER BY day DESC',now-6),
     starts:all('SELECT day,count(*) AS count FROM starts WHERE day>=? GROUP BY day',now-6),
-    unmatched:all("SELECT raw_guess AS guess,count(*) AS count FROM rounds WHERE day>=? AND answer_idx=-1 AND raw_guess!='' GROUP BY raw_guess ORDER BY count DESC LIMIT 20",now-6),
+    unmatched:all('SELECT day,prompt_idx,norm_guess,raw_sample AS guess,count FROM unmatched_guesses WHERE day>=? ORDER BY count DESC LIMIT 30',now-6),
     bank:Q,counts:ranking(now-1,id).counts,previous:pick(now-1)
    })
   }
@@ -321,7 +351,7 @@ const server=http.createServer(async(req,res)=>{
     seen.add(q.trim().toLowerCase())
     const aliases=new Map(),lines=a.split(',')
     if(lines.length<2)fail('Enter at least two answers per prompt')
-    lines.forEach((line,j)=>line.split('|').forEach(v=>{
+    lines.forEach((line,j)=>parseAnswerGroup(line).aliases.forEach(v=>{
      const k=norm(v)
      if(!k||v.length>80||(aliases.has(k)&&aliases.get(k)!==j))fail('Empty or overlapping answer in '+q)
      aliases.set(k,j)

@@ -35,6 +35,10 @@ button:disabled{opacity:.38;cursor:default}
 body:has(nav[style*="none"]) aside,body:not(:has(nav[style*="none"])) #quick{display:none}
 #time{font-size:21px}.urgent{color:#b1192e}main:has(.urgent) progress{accent-color:#d8273c}
 .tierBadge{display:inline-block;padding:4px 10px;border:2px solid #242340;border-radius:7px;font:900 13px monospace;margin:4px 0 6px;box-shadow:0 2px #242340}
+.missMsg{color:#b1192e;font-size:13px;min-height:18px;margin:4px 0 0}
+input.shake{border-color:#d8273c;animation:mmShake .28s ease}
+@keyframes mmShake{0%,100%{transform:translateX(0)}25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+.tierBadge{display:inline-block;padding:4px 10px;border:2px solid #242340;border-radius:7px;font:900 13px monospace;margin:4px 0 6px;box-shadow:0 2px #242340}
 @media(min-width:1150px){h1 svg{width:min(53vw,780px)}}
 @media(max-width:1149px),(max-height:620px){aside{display:none}}
 @media(max-width:800px){nav{padding:10px 0;gap:5px}nav button,#weather{font-size:11px;padding:7px 5px}#weather{margin-right:0;max-width:68vw}#notice{font-size:10px}#quick{top:auto;bottom:26px}h1{margin-top:10px}}
@@ -195,6 +199,7 @@ let lake=ctx.createLinearGradient(0,shore,0,H);lake.addColorStop(0,p[6]);lake.ad
 for(let x=0;x<W;x+=12)tree(x,H+8+Math.sin(x*.023)*6,14,['#191833','#242041','#39254c','#884165'])
 if(wet){box(0,0,W,H,'#142b5680');box(0,shore+4,W,H,'#18517973')}
 bg.getContext('2d').drawImage(c,0,0)
+resScale=0
 scale=1.08*Math.min(W/465,H/330,1.45);X=Math.round(W*(small?.18:.124));Y=shore+Math.round(13*scale)
 }
 function lion(recoil=0){
@@ -247,35 +252,124 @@ carve('M135 40 Q128 15 150 10 L155 36 L145 29Z',cool,blue,4)
 carve('M140 30 L147 17 L150 32Z',blue,null)
 ctx.restore()}
 const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches
-const REACH={0:0,10:.18,30:.34,60:.56,85:.78,100:1}
-let particles=[],ripples=[],jetTier=null,splashSpawned=false,shakeFrames=0,shakeAmp=0,lastTs=0,bgClock=0
+const REACH={0:0,10:.22,30:.38,60:.58,85:.78,100:.96}
+const TRAVEL_TIME={0:.5,10:1.0,30:1.6,60:2.3,85:3.0,100:3.8}
+const MARKERS=[10,30,60,85,100]
+let particles=[],ripples=[],fireworks=[],jetTier=null,splashSpawned=false,shakeFrames=0,shakeAmp=0,lastTs=0,bgClock=0,resScale=0
+let passedMarkers=new Set(),markerGlow={10:0,30:0,60:0,85:0,100:0}
+let cam={x:0,y:0,zoom:1,targetX:0,targetY:0,targetZoom:1,mode:'home',pulse:0}
+function clampCam(x,y,z){
+ const hw=(W/2)/z,hh=(H/2)/z
+ return [Math.max(hw,Math.min(W-hw,x)),Math.max(hh,Math.min(H-hh,y))]
+}
+function updateCam(dt,trackX){
+ if(!cam.x&&!cam.y&&W){cam.x=cam.targetX=W/2;cam.y=cam.targetY=H/2}
+ if(cam.mode==='home'){cam.targetZoom=1;cam.targetX=W/2;cam.targetY=H/2}
+ else if(cam.mode==='merlion'){
+  cam.targetZoom=smallView?1.8:Math.min(2.2,Math.max(1.85,W/H*.95))
+  cam.targetX=X+26*scale;cam.targetY=Y-46*scale
+ }else if(cam.mode==='track'){
+  cam.targetZoom=jet>=85?1.35:1.55
+  cam.targetX=trackX??(X+26*scale);cam.targetY=Y-34*scale
+ }
+ [cam.targetX,cam.targetY]=clampCam(cam.targetX,cam.targetY,cam.targetZoom)
+ const k=cam.mode==='track'?4.5:2.3,a=1-Math.exp(-k*dt)
+ cam.x+=(cam.targetX-cam.x)*a;cam.y+=(cam.targetY-cam.y)*a;cam.zoom+=(cam.targetZoom-cam.zoom)*a
+ if(cam.pulse>0)cam.pulse=Math.max(0,cam.pulse-dt*.85)
+ ;[cam.x,cam.y]=clampCam(cam.x,cam.y,cam.zoom+cam.pulse)
+}
+function spawnFireworks(){
+ const cols=['#ffbe2e','#ff925c','#fff8db','#78eeee']
+ const count=reducedMotion?2:4
+ for(let k=0;k<count;k++){
+  const fx=W*(.36+k*.15+Math.random()*.06),fy=horizon*(.2+Math.random()*.24)
+  fireworks.push({x:fx,y:horizon-6,tx:fx,ty:fy,delay:k*.28,burst:false,sparks:[],col:cols[k%cols.length]})
+ }
+}
 function spawnSplash(sx,sy,tier){
  const mult=reducedMotion?.5:1,key=tier?.key||'dry'
- ripples.push({x:sx,y:sy,r:4,max:key==='merlion'?42:key==='gem'?32:key==='insider'?24:14,alpha:.9})
- if(key==='insider'||key==='gem'||key==='merlion')ripples.push({x:sx,y:sy,r:2,max:key==='merlion'?56:36,alpha:.6,delay:.1})
- const count=Math.round((key==='merlion'?26:key==='gem'?16:key==='insider'?10:key==='regular'?4:key==='classic'?3:2)*mult)
+ ripples.push({x:sx,y:sy,r:4,max:key==='merlion'?48:key==='gem'?36:key==='insider'?26:key==='regular'?20:14,alpha:.9})
+ if(key==='regular'||key==='insider'||key==='gem'||key==='merlion')ripples.push({x:sx,y:sy,r:2,max:key==='merlion'?64:key==='gem'?42:30,alpha:.65,delay:.12})
+ const count=Math.round((key==='merlion'?32:key==='gem'?20:key==='insider'?12:key==='regular'?7:key==='classic'?4:3)*mult)
  const pal=key==='merlion'?['#fff8db','#ffbe2e','#3dff9e','#ff6ea8']:key==='gem'?['#fff8db','#3dffb8','#b85cd9']:key==='insider'?['#fff8db','#3dff9e','#ffe66d']:['#fff8db','#afffff','#7ad9f5']
  for(let k=0;k<count;k++){
-  const ang=-Math.PI*(.15+Math.random()*.7),spd=(35+Math.random()*95)*(key==='merlion'?1.35:1)
-  particles.push({x:sx,y:sy,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd,life:0,max:.45+Math.random()*.45,col:pal[k%pal.length],sz:key==='merlion'&&k%3===0?3:2})
+  const ang=-Math.PI*(.15+Math.random()*.7),spd=(35+Math.random()*100)*(key==='merlion'?1.4:key==='gem'?1.18:1)
+  particles.push({x:sx,y:sy,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd,life:0,max:.5+Math.random()*.45,col:pal[k%pal.length],sz:key==='merlion'&&k%3===0?3:2})
+ }
+ if(key==='merlion'){
+  if(!reducedMotion)cam.pulse=.15
+  spawnFireworks()
  }
 }
 function launchSpray(dist,tier){
- jet=dist;jetTier=tier;start=performance.now()/1000;splashSpawned=false
- if(!reducedMotion&&(dist===85||dist===100)){shakeFrames=dist===100?6:2;shakeAmp=dist===100?3:2}
+ jet=dist;jetTier=tier;start=performance.now()/1000;splashSpawned=false;passedMarkers.clear()
+ for(const m of MARKERS)markerGlow[m]=0
+ cam.mode=dist>0?'track':'merlion'
+ if(!reducedMotion&&(dist===60||dist===85||dist===100)){shakeFrames=dist===100?7:dist===85?4:2;shakeAmp=dist===100?3:dist===85?2:1}
+}
+function drawMarkers(x,dt){
+ if(!document.body.className&&!start)return
+ const my=horizon+10
+ for(const m of MARKERS){
+  markerGlow[m]=Math.max(0,markerGlow[m]-dt*1.6)
+  const mx=Math.round(x+(W-x-12)*REACH[m]),glow=markerGlow[m]>0
+  box(mx-1,my-2,2,5,'#242340')
+  box(mx-8,my-10,16,8,glow?'#ffbe2e':'#fff6dc')
+  ctx.strokeStyle='#242340';ctx.lineWidth=1;ctx.strokeRect(mx-8.5,my-10.5,17,9)
+  ctx.font='bold 5px monospace';ctx.textAlign='center';ctx.fillStyle='#242340'
+  ctx.fillText(m+'m',mx,my-4)
+ }
 }
 function frame(dt=0.016){
  bgClock+=dt
- const clock=bgClock,t=performance.now()/1000,age=t-start,active=start>0&&age<4
+ const clock=bgClock,t=performance.now()/1000,age=t-start
+ const travelTime=TRAVEL_TIME[jet]??1.6,totalActive=travelTime+2.8
+ const active=start>0&&age<totalActive
  const charge=jet===100?.12:0,flyAge=age-charge
+ const x=X+10*scale,y=Y-51*scale
+ const reach=active?(REACH[jet]??jet/100):0
+ const len=active?(W-x-12)*reach:W*.084
+ const rawU=active?Math.min(1,Math.max(0,flyAge)/travelTime):1
+ const prog=active?(1-Math.pow(1-rawU,1.55)):1
+ const endX=x+len*prog
+ updateCam(dt,active&&jet>0?endX:X+26*scale)
+ const targetRes=Math.min(2.4,Math.max(1,(cam.zoom+cam.pulse)*(devicePixelRatio||1)))
+ if(Math.abs(targetRes-resScale)>.12){resScale=targetRes;c.width=Math.round(W*resScale);c.height=Math.round(H*resScale)}
+ ctx.setTransform(resScale,0,0,resScale,0,0)
+ ctx.imageSmoothingEnabled=false
  let sx=0,sy=0
  if(shakeFrames>0&&!reducedMotion){sx=Math.round((Math.random()*2-1)*shakeAmp);sy=Math.round((Math.random()*2-1)*shakeAmp);shakeFrames--}
- ctx.save();if(sx||sy)ctx.translate(sx,sy)
+ ctx.save()
+ ctx.translate(Math.round(W/2)+sx,Math.round(H/2)+sy)
+ ctx.scale(cam.zoom+cam.pulse,cam.zoom+cam.pulse)
+ ctx.translate(-cam.x,-cam.y)
  const recoil=active&&flyAge>=0&&flyAge<.35&&jet>=30?Math.sin(flyAge/.35*Math.PI)*(jet>=85?3:2):0
- skyFrame(clock);ctx.drawImage(bg,0,0);animateLake(clock);palms(clock);lion(recoil);if(wet)drizzle()
+ skyFrame(clock)
+ for(let k=fireworks.length-1;k>=0;k--){
+  const fw=fireworks[k]
+  if(fw.delay>0){fw.delay-=dt;continue}
+  if(!fw.burst){
+   fw.y-=(fw.y-fw.ty)*Math.min(1,dt*6)+32*dt
+   box(fw.x,fw.y,2,4,'#fff8db')
+   if(fw.y<=fw.ty+2){
+    fw.burst=true
+    const n=reducedMotion?8:12
+    for(let j=0;j<n;j++){const ang=j/n*Math.PI*2,sp=22+Math.random()*24;fw.sparks.push({x:fw.x,y:fw.y,vx:Math.cos(ang)*sp,vy:Math.sin(ang)*sp,life:0,max:.85+Math.random()*.35})}
+   }
+  }else{
+   let alive=0
+   for(const sp of fw.sparks){
+    sp.life+=dt;if(sp.life>=sp.max)continue;alive++
+    sp.vy+=28*dt;sp.x+=sp.vx*dt;sp.y+=sp.vy*dt
+    ctx.globalAlpha=1-sp.life/sp.max;box(sp.x,sp.y,2,2,fw.col);ctx.globalAlpha=1
+   }
+   if(!alive)fireworks.splice(k,1)
+  }
+ }
+ ctx.drawImage(bg,0,0);animateLake(clock);palms(clock);drawMarkers(x,dt);lion(recoil);if(wet)drizzle()
  for(let k=ripples.length-1;k>=0;k--){
   const rp=ripples[k];if(rp.delay>0){rp.delay-=dt;continue}
-  rp.r+=dt*42;rp.alpha-=dt*1.15
+  rp.r+=dt*40;rp.alpha-=dt*1.05
   if(rp.alpha<=0){ripples.splice(k,1);continue}
   ctx.globalAlpha=Math.max(0,rp.alpha);oval(rp.x,rp.y,Math.round(rp.r),Math.max(1,Math.round(rp.r*.28)),'#fff8db');ctx.globalAlpha=1
  }
@@ -285,34 +379,39 @@ function frame(dt=0.016){
   ctx.globalAlpha=1-pt.life/pt.max;box(pt.x,pt.y,pt.sz,pt.sz,pt.col);ctx.globalAlpha=1
  }
  if(document.body.className&&!active){ctx.restore();return}
- const x=X+10*scale,y=Y-51*scale
  if(active&&flyAge<0){
   const pulse=Math.round(2+Math.sin(age*60)*2)
   oval(x,y,4+pulse,4+pulse,'#ffbe2e');oval(x,y,2,2,'#fff8db')
   ctx.restore();return
  }
  if(active&&jet===0){
-  if(!splashSpawned){splashSpawned=true;spawnSplash(x+14*scale,Y+2*scale,jetTier)}
+  if(!splashSpawned){splashSpawned=true;spawnSplash(x+12*scale,Y+2*scale,jetTier)}
   if(flyAge<.9){
-   for(let k=0;k<3;k++){const u=(flyAge*1.8+k*.25)%1;box(x+k*5*scale,y+u*28*scale,2,2,'#b8cbd8')}
-   if(flyAge<.45)box(x+4,y-4-flyAge*18,4,3,'#e3eef588')
+   for(let k=0;k<3;k++){const u=(flyAge*1.8+k*.25)%1;box(x+k*4*scale,y+u*28*scale,2,2,'#b8cbd8')}
+   if(flyAge<.5)box(x+4,y-4-flyAge*18,4,3,'#e3eef588')
   }
   ctx.restore();return
  }
- const reach=active?(REACH[jet]??jet/100):0
- const len=active?(W-x-18)*reach:W*.084
- const easeOutBack=v=>{const c1=1.70158,c3=c1+1;return 1+c3*Math.pow(v-1,3)+c1*Math.pow(v-1,2)}
- const prog=active?Math.min(1,easeOutBack(Math.min(1,flyAge*2.1))):1
- const tailCut=active&&flyAge>2.3?Math.min(1,(flyAge-2.3)*1.8):0
- const pal=jet===100?['#ff6ea8','#3dff9e','#ffbe2e']:jet===85?['#b85cd9','#3dffb8','#d8b4fe']:jet===60?['#25b874','#3dff9e','#ffe66d']:jet===30?['#238ea3','#43e0c8','#afffff']:['#3484ca','#7ad9f5','#afffff']
- if(active&&flyAge<.14&&jet>=60){oval(x+2,y,6,6,pal[1]);oval(x+2,y,3,3,'#fff8db')}
+ if(active&&jet>0){
+  MARKERS.forEach((m,idx)=>{
+   const mx=x+(W-x-12)*REACH[m]
+   if(m<=jet&&!passedMarkers.has(m)&&endX>=mx){
+    passedMarkers.add(m);markerGlow[m]=1
+    ripples.push({x:mx,y:Y+2*scale,r:3,max:15,alpha:.75})
+    tone(420+idx*90,.06,0,'triangle')
+   }
+  })
+ }
+ const tailCut=active&&flyAge>travelTime+1.4?Math.min(1,(flyAge-(travelTime+1.4))*1.2):0
+ const curLevel=active?(endX<x+(W-x-12)*.38?10:endX<x+(W-x-12)*.58?30:endX<x+(W-x-12)*.78?60:endX<x+(W-x-12)*.96?85:100):10
+ const pal=curLevel===100?['#ff6ea8','#3dff9e','#ffbe2e']:curLevel===85?['#b85cd9','#3dffb8','#d8b4fe']:curLevel===60?['#25b874','#3dff9e','#ffe66d']:curLevel===30?['#238ea3','#43e0c8','#afffff']:['#3484ca','#7ad9f5','#afffff']
+ if(active&&flyAge<.16&&jet>=60){oval(x+2,y,6,6,pal[1]);oval(x+2,y,3,3,'#fff8db')}
  const arcLift=active?Math.max(18,reach*Math.min(H*.65,W*.42)):22
- const endX=x+len*Math.min(1,prog)
- for(let i=Math.floor(len*tailCut);i<len*Math.min(1,prog);i+=2){
-  const u=i/len,h=y+54*scale*u*u-arcLift*u*(1-u)+Math.sin(t*22+i*.25)*(active&&jet>=60?1.2:0)
-  if(active&&jet>=60){
+ for(let i=Math.floor(len*tailCut);i<len*prog;i+=2){
+  const u=i/len,h=y+54*scale*u*u-arcLift*u*(1-u)+Math.sin(t*22+i*.25)*(active&&curLevel>=60?1.2:0)
+  if(active&&curLevel>=60){
    ctx.globalAlpha=.35;box(x+i,h-2,3,7,pal[0]);ctx.globalAlpha=1
-   const band=jet===100?pal[Math.floor((i/10-t*14)%3+3)%3]:pal[1]
+   const band=curLevel===100?pal[Math.floor((i/10-t*14)%3+3)%3]:pal[1]
    box(x+i,h-1,2,4,band)
    if((i-Math.floor(t*85))%14<4)box(x+i,h-2,2,6,pal[2])
    box(x+i,h,2,2,'#fff8db')
@@ -321,13 +420,13 @@ function frame(dt=0.016){
    if((i-Math.floor(t*60))%13<4)box(x+i,h,2,1,'#fffde2')
   }
  }
- if(active&&flyAge>=.38&&!splashSpawned){splashSpawned=true;spawnSplash(endX,Y+2*scale,jetTier)}
- if(!active||flyAge>.42){
+ if(active&&rawU>=.96&&!splashSpawned){splashSpawned=true;spawnSplash(endX,Y+2*scale,jetTier)}
+ if(!active||rawU>=.96){
   const sc=active&&jet===100?['#fff','#ffe155','#fa6e93']:[pal[2]]
   for(let i=0;i<(active?18:23);i++){const u=(t*1.7+i*.17)%1;box(endX+Math.sin(i*8)*u*17*scale,Y+3*scale-48*u*(1-u)*scale,2,2,sc[i%sc.length])}
  }
- if(active&&jet===100&&flyAge>.4&&flyAge<2.8){
-  const stampY=Math.max(24,Math.round(Y-28*scale-flyAge*12))
+ if(active&&jet===100&&rawU>=.96&&flyAge<travelTime+2.2){
+  const stampY=Math.max(24,Math.round(Y-28*scale-(flyAge-travelTime)*10))
   ctx.font='900 9px monospace';ctx.textAlign='center'
   ctx.fillStyle='#242340';ctx.fillText('100 m! ONE IN A MERLION',Math.round(endX)+1,stampY+1)
   ctx.fillStyle='#ffbe2e';ctx.fillText('100 m! ONE IN A MERLION',Math.round(endX),stampY)
@@ -346,8 +445,9 @@ scene();setInterval(()=>{if(phase!==currentLight())scene()},30000)
 let mode=location.hash==='#rain'?'Rain':localStorage.sky||'Auto'
 applyMode();setInterval(()=>{if(mode==='Auto')updateSky()},300000)
 onresize=()=>{scene();frame(0)};requestAnimationFrame(loop)
+const ROUND_SECONDS=[30,25,20,15,10]
 const day=()=>Math.floor((Date.now()+28800000)/86400000),date=d=>new Date(d*86400000).toISOString().slice(0,10),get=d=>{try{let r=JSON.parse(localStorage['field-v2-'+d]||'null'),me=scores(d).find(v=>v.you);if(!me)return null;return {total:me.score,historyList:me.points.map((p,k)=>(r?.historyList[k]?.split(' · ')[0]||'Round '+(k+1))+' · '+p+' m')}}catch{return null}}
-let d,i,total,timer,historyList,deadline
+let d,i,total,timer,historyList,deadline,checking=false
 let fields={},connected=false
 async function post(route,body={}){
  const r=await fetch('/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
@@ -361,8 +461,8 @@ async function sync(){
 const questions=n=>fields[n]?.prompts||[]
 const scores=n=>fields[n]?.scores||[]
 const show=h=>{$('section').innerHTML=h;modal.showModal()}
-function home(){topFive();soundLabels();clearInterval(timer);document.body.className='';$('nav').hidden=false;$('nav').style.display='';let r=get(day());main.innerHTML='<button class="primary launch" onclick="play(day())">'+(r?'Results':'Begin →')+'</button><h2>Field #'+(day()%365+1)+'</h2><small>5 prompts · 25 seconds each</small><p>● '+scores(day()).length+' finished today</p><div class=center>'+(scores(day()).length?clean(scores(day())[0].name)+' leads with '+scores(day())[0].score+' m':'Be the first to finish!')+' <button class=link onclick="board()">Full board →</button><hr><button class=link onclick="yesterday()">What everyone said yesterday</button><br><button class=link onclick="suggest()">Got a question idea? Suggest one</button></div>'}
-function rules(){show('<h2>How to play</h2><small>Five ticks warn you when time is running out. Use Menu to set your name, sound and weather.</small><p>Give one valid answer in 25 seconds. Pick something others might miss to send the water further.</p><article>Campus Classic · 10 m<br>Spine Regular · 30 m<br>Hall Insider · 60 m<br>Hive Hidden Gem · 85 m<br>One in a Merlion · 100 m</article><p>Five rounds, up to 500 m. New game at midnight Singapore time.</p><small>Unique answers earn 100 m. Other answers earn 85, 60, 30 or 10 m at up to 5%, 15%, 30% or over 30% of finishes. Scores can change as more people play. Unmatched answers earn zero.</small>')}
+function home(){cam.mode='home';topFive();soundLabels();clearInterval(timer);document.body.className='';$('nav').hidden=false;$('nav').style.display='';let r=get(day());main.innerHTML='<button class="primary launch" onclick="play(day())">'+(r?'Results':'Begin →')+'</button><h2>Field #'+(day()%365+1)+'</h2><small>5 prompts · 30s → 10s</small><p>● '+scores(day()).length+' finished today</p><div class=center>'+(scores(day()).length?clean(scores(day())[0].name)+' leads with '+scores(day())[0].score+' m':'Be the first to finish!')+' <button class=link onclick="board()">Full board →</button><hr><button class=link onclick="yesterday()">What everyone said yesterday</button><br><button class=link onclick="suggest()">Got a question idea? Suggest one</button></div>'}
+function rules(){show('<h2>How to play</h2><small>Rounds start at 30 s and get 5 s shorter each round (30, 25, 20, 15, 10 s). Five ticks warn you when time is running out.</small><p>Give one valid answer before time runs out. Unrecognised answers can be retried without resetting the clock.</p><article>Campus Classic · 10 m<br>Spine Regular · 30 m<br>Hall Insider · 60 m<br>Hive Hidden Gem · 85 m<br>One in a Merlion · 100 m</article><p>Five rounds, up to 500 m. New game at midnight Singapore time.</p><small>Unique answers earn 100 m. Other answers earn 85, 60, 30 or 10 m at up to 5%, 15%, 30% or over 30% of finishes. Scores can change as more people play.</small>')}
 let audioCtx,enabled=localStorage.sound!=='off',practice=false
 function tone(f,duration=.07,delay=0,type='triangle'){
  if(!enabled)return
@@ -430,9 +530,64 @@ function yesterday(){
 }
 function suggest(){show('<h2>Suggest a prompt</h2><textarea maxlength=240 placeholder="Name a…"></textarea><small>Sent to the game editors</small><button class=primary onclick="saveIdea()">Send suggestion</button>')}
 async function saveIdea(){let text=$('textarea').value.trim();if(!text)return;try{await post('idea',{text});show('<h2>Thanks!</h2>Your idea is in the review queue.')}catch{$('section small').textContent='Could not send. Please retry.'}}
-function play(n,replay=false){practice=replay;modal.close();d=n;i=total=0;historyList=[];$('nav').style.display='none';document.body.className='spray';let r=get(n);if(r&&!practice){total=r.total;historyList=r.historyList;return finish()}round()}
-async function round(){jet=0;let lastTick=6;let q=questions(d)[i];main.innerHTML='<p>'+(practice?'Practice · ':'')+'Round '+(i+1)+' / 5 · '+total+' m</p><h2>'+clean(q)+'</h2><progress max=25 value=25></progress><div id=time>25 s</div><form><input aria-label="Answer" placeholder="Your answer" autocomplete=off maxlength=80><button class=primary>Launch!</button></form>';$('main input').focus();let duration=25000;try{const s=await post('round/start',{day:d,roundIdx:i,practice});duration=s.durationMs||25000}catch{}deadline=Date.now()+duration;$('main form').onsubmit=e=>{e.preventDefault();answer(false)};timer=setInterval(()=>{let s=(deadline-Date.now())/1000;if(s<=0)return answer(true);$('progress').value=s;let seconds=Math.ceil(s);$('#time').textContent=seconds+' s';if(seconds<=5&&seconds<lastTick){lastTick=seconds;$('#time').className='urgent';tone(820+(5-seconds)*95,.13,0,'square')}},100)}
-async function answer(isTimeout=false){clearInterval(timer);const inputEl=$('main input'),btnEl=$('main button');if(inputEl)inputEl.disabled=true;if(btnEl)btnEl.disabled=true;const raw=isTimeout?'':(inputEl?.value||'');let res;try{res=await post('round/answer',{day:d,roundIdx:i,value:raw,practice})}catch{res={matched:false,distance:0,timedOut:isTimeout,tier:{key:'dry',name:'Dry Spout',color:'#833c3b',flavor:'Connection error'},hint:''}}const tier=res.tier||{key:'dry',name:'Dry Spout',color:'#833c3b',flavor:'Not a drop!'};launchSpray(res.distance||0,tier);total+=jet;if(res.timedOut){tone(146,.32,0,'square');tone(98,.45,.19,'square')}else if(jet){[392,523,659,784,1046].slice(0,jet===100?5:jet>=60?4:2).forEach((f,k)=>tone(f,.24,k*.085))}else tone(185,.25);let label=res.matched?res.canonical:(res.timedOut||!raw.trim()?'Time out or blank':'Answer not recognised');historyList.push(clean(label)+' · '+jet+' m');i++;const darkBg=tier.key==='dry'||tier.key==='gem';main.innerHTML='<small>Provisional distance</small><h2>'+historyList.at(-1)+'</h2><div class=tierBadge style="background:'+clean(tier.color)+';color:'+(darkBg?'#fff6dc':'#242340')+'">'+clean(tier.name)+'</div><p><small>'+clean(tier.flavor)+'</small></p><p>'+(jet?'Total distance · '+total+' m':(res.hint?'Try an answer like '+clean(res.hint):'No drop!'))+'</p><button class=primary onclick="'+(i===5?'finish':'round')+'()">'+(i===5?'Results':'Next prompt')+'</button>';if(i===5&&!practice)submitScore()}
+function play(n,replay=false){practice=replay;modal.close();d=n;i=total=0;historyList=[];$('nav').style.display='none';document.body.className='spray';let r=get(n);if(r&&!practice){total=r.total;historyList=r.historyList;cam.mode='home';return finish()}cam.mode='merlion';round()}
+async function round(){
+ jet=0;checking=false;cam.mode='merlion';let lastTick=6
+ const secs=ROUND_SECONDS[i]||25,q=questions(d)[i]
+ main.innerHTML='<p>'+(practice?'Practice · ':'')+'Round '+(i+1)+' / 5 · '+total+' m</p><h2>'+clean(q)+'</h2><progress max='+secs+' value='+secs+'></progress><div id=time>'+secs+' s</div><form><input aria-label="Answer" placeholder="Your answer" autocomplete=off maxlength=80><div class=missMsg id=miss></div><button class=primary>Launch!</button></form>'
+ $('main input').focus()
+ let duration=secs*1000
+ try{const s=await post('round/start',{day:d,roundIdx:i,practice});duration=s.durationMs||duration}catch{}
+ deadline=Date.now()+duration
+ $('main form').onsubmit=e=>{e.preventDefault();answer(false)}
+ timer=setInterval(()=>{
+  const s=(deadline-Date.now())/1000
+  if(s<=0){if(!checking)answer(true);return}
+  $('progress').value=s
+  const seconds=Math.ceil(s)
+  $('#time').textContent=seconds+' s'
+  if(seconds<=5&&seconds<lastTick){lastTick=seconds;$('#time').className='urgent';tone(820+(5-seconds)*95,.13,0,'square')}
+ },100)
+}
+async function answer(isTimeout=false){
+ if(checking)return
+ const inputEl=$('main input'),btnEl=$('main button'),missEl=$('#miss')
+ const raw=isTimeout?'':(inputEl?.value||'')
+ if(!isTimeout&&!raw.trim()){
+  if(missEl)missEl.textContent='Type an answer'
+  if(inputEl){inputEl.classList.remove('shake');void inputEl.offsetWidth;inputEl.classList.add('shake');inputEl.focus()}
+  return
+ }
+ checking=true
+ if(btnEl)btnEl.disabled=true
+ let res
+ try{res=await post('round/answer',{day:d,roundIdx:i,value:raw,practice})}
+ catch{res={matched:false,distance:0,timedOut:isTimeout,tier:{key:'dry',name:'Dry Spout',color:'#833c3b',flavor:'Connection error'},hint:''}}
+ if(!res.matched&&!res.timedOut&&!isTimeout){
+  checking=false
+  if(btnEl)btnEl.disabled=false
+  tone(185,.14)
+  if(missEl)missEl.textContent=res.message||'Answer not recognised — try again!'
+  if(inputEl){inputEl.classList.remove('shake');void inputEl.offsetWidth;inputEl.classList.add('shake');inputEl.select();inputEl.focus()}
+  return
+ }
+ clearInterval(timer)
+ if(inputEl)inputEl.disabled=true
+ const tier=res.tier||{key:'dry',name:'Dry Spout',color:'#833c3b',flavor:'Not a drop!'}
+ launchSpray(res.distance||0,tier);total+=jet
+ if(res.timedOut){tone(146,.32,0,'square');tone(98,.45,.19,'square')}
+ else if(jet){[392,523,659,784,1046].slice(0,jet===100?5:jet>=60?4:2).forEach((f,k)=>tone(f,.24,k*.085))}
+ else tone(185,.25)
+ const label=res.matched?res.canonical:'Time out'
+ historyList.push(clean(label)+' · '+jet+' m')
+ i++
+ main.innerHTML='<small>'+(res.timedOut?'Time up!':'Spraying!')+'</small><h2>'+clean(label)+'</h2>'
+ const waitMs=res.distance>0?((TRAVEL_TIME[res.distance]||1.6)+2.2)*1000:900
+ await new Promise(r=>setTimeout(r,waitMs))
+ const darkBg=tier.key==='dry'||tier.key==='gem'
+ main.innerHTML='<small>Provisional distance</small><h2>'+historyList.at(-1)+'</h2><div class=tierBadge style="background:'+clean(tier.color)+';color:'+(darkBg?'#fff6dc':'#242340')+'">'+clean(tier.name)+'</div><p><small>'+clean(tier.flavor)+'</small></p><p>'+(jet?'Total distance · '+total+' m':(res.hint?'Try an answer like '+clean(res.hint):'No drop!'))+'</p><button class=primary onclick="'+(i===5?'finish':'round')+'()">'+(i===5?'Results':'Next prompt')+'</button>'
+ if(i===5&&!practice)submitScore()
+}
 async function submitScore(){
  const btn=$('main button');btn.disabled=true;btn.textContent='Saving…'
  try{
@@ -445,7 +600,7 @@ async function submitScore(){
  btn.disabled=false
 }
 function save(){try{localStorage['field-v2-'+d]=JSON.stringify({total,historyList})}catch{$('#notice').textContent='Storage unavailable · score not saved'}}
-function finish(){document.body.className='';main.innerHTML='<h2>'+(practice?'Practice · ':'')+total+' / 500 m</h2>'+historyList.join('<br>')+'<button class=primary onclick="shareScore()">Copy result</button><button onclick="play(d,true)">Replay for fun</button><button onclick="board(d)">Leaderboard</button><button onclick="home()">Home</button>'}
+function finish(){cam.mode='home';document.body.className='';main.innerHTML='<h2>'+(practice?'Practice · ':'')+total+' / 500 m</h2>'+historyList.join('<br>')+'<button class=primary onclick="shareScore()">Copy result</button><button onclick="play(d,true)">Replay for fun</button><button onclick="board(d)">Leaderboard</button><button onclick="home()">Home</button>'}
 async function shareScore(){let s='Merlion Miles · '+date(d)+' · '+total+'/500 m '+historyList.map(x=>+x.split(' · ')[1].split(' ')[0]>=60?'🌊':'💧').join('');try{await navigator.clipboard.writeText(s);$('.primary').textContent='Copied!'}catch{show('<textarea readonly>'+s+'</textarea>')}}
 async function boot(){
  try{await sync();home()}catch{main.innerHTML='<h2>Game server offline</h2><p>Open the game through its Node server.</p><button onclick="boot()">Retry</button>'}
