@@ -95,7 +95,7 @@ const pick=n=>{
  return f?JSON.parse(f.items):Array.from({length:5},(_,j)=>Q[(n+j)%Q.length])
 }
 
-function ranking(n,id){
+function ranking(n,id,visit){
  const qs=pick(n),rows=all('SELECT play_id AS num,* FROM plays WHERE day=?',n),counts=qs.map(()=>({}))
  const seedWeights=qs.map(([,a])=>promptSeeds(a))
  const seedTotals=seedWeights.map(sw=>sw.reduce((s,w)=>s+w,0))
@@ -109,15 +109,42 @@ function ranking(n,id){
    const realCount=counts[i][j]||0,seedWeight=seedWeights[i][j]||0
    return scoreTier(realCount+seedWeight,rows.length+seedTotals[i],true,realCount,seedWeight).distance
   })
-  return {
+  const result={
    name:r.hidden?'Anonymous Lion':r.name,
    score:points.reduce((a,b)=>a+b,0),
    rare:points.filter(p=>p===100).length,
    you:r.id===id,
    points:r.id===id?points:undefined
   }
+  visit?.(r,result)
+  return result
  }).sort((a,b)=>b.score-a.score)
  return {scores,counts}
+}
+
+function progress(now,id){
+ const monday=now-(now+3)%7
+ const week=new Map(),history=[]
+ const days=new Set(all('SELECT day FROM plays WHERE id=? AND day<=?',id,now).map(v=>v.day))
+ for(let k=monday;k<=now;k++)days.add(k)
+ for(const k of [...days].sort((a,b)=>b-a)){
+  ranking(k,id,(row,result)=>{
+   const onTime=Math.floor((row.created_at+28800)/86400)===k
+   if(result.you)history.push({day:k,score:result.score,onTime})
+   if(k<monday||!onTime)return
+   let entry=week.get(row.id)
+   if(!entry){entry={name:result.name,score:0,days:0,you:result.you};week.set(row.id,entry)}
+   entry.score+=result.score;entry.days++
+   if(row.hidden)entry.name='Anonymous Lion'
+  })
+ }
+ const played=new Set(history.filter(h=>h.onTime).map(h=>h.day))
+ let streak=0
+ for(let k=played.has(now)?now:now-1;played.has(k);k--)streak++
+ const games=history.length
+ return {now,monday,streak,games,best:history.reduce((m,h)=>Math.max(m,h.score),0),
+ average:games?Math.round(history.reduce((a,h)=>a+h.score,0)/games*10)/10:0,
+ recent:history.filter(h=>h.day>=now-6),weekly:[...week.values()].sort((a,b)=>b.score-a.score)}
 }
 
 const sessions=new Map(),attempts=new Map(),routeHits=new Map(),token=()=>crypto.randomBytes(32).toString('hex')
@@ -128,6 +155,7 @@ const RATE_LIMITS={
  '/round/start':{max:60,win:60000},
  '/round/answer':{max:60,win:60000},
  '/submit':{max:60,win:60000},
+ '/progress':{max:60,win:60000},
  '/game':{max:60,win:60000}
 }
 function clientIp(req){
@@ -212,6 +240,7 @@ const server=http.createServer(async(req,res)=>{
    return send({ok:true})
   }
   if(route==='/logout'){sessions.delete(sid);cookie('admin','',0);return send({ok:true})}
+  if(route==='/progress')return send(progress(now,id))
   if(route==='/game'){
    const fields={}
    for(let k=now-6;k<=now;k++){
@@ -257,9 +286,9 @@ const server=http.createServer(async(req,res)=>{
     if(!row)fail('Round not started')
     if(row.answered_at!==null)fail('Round already answered')
     const nowMs=Date.now()
-    if(nowMs-row.started_at>maxMs){
+    if(nowMs-row.started_at>maxMs||(!guess&&nowMs-row.started_at>=maxMs-3000)){
      timedOut=true
-     run('UPDATE rounds SET answered_at=?,answer_idx=-1,raw_guess=? WHERE day=? AND id=? AND round_idx=?',nowMs,guess,n,id,roundIdx)
+     run('UPDATE rounds SET answered_at=?,answer_idx=-1 WHERE day=? AND id=? AND round_idx=?',nowMs,n,id,roundIdx)
     }else if(!guess){
      return send({matched:false,timedOut:false,blank:true,message:'Type an answer'})
     }else{
@@ -298,6 +327,13 @@ const server=http.createServer(async(req,res)=>{
    })
   }
   if(route==='/submit'&&valid){
+   // Recover expired rounds when a timeout arrived during grace or was lost.
+   const at=Date.now()
+   const pending=all('SELECT round_idx,started_at FROM rounds WHERE day=? AND id=? AND answered_at IS NULL',n,id)
+   for(const row of pending){
+    if(at-row.started_at>=ROUND_SECONDS[row.round_idx]*1000)
+     run('UPDATE rounds SET answered_at=?,answer_idx=-1 WHERE day=? AND id=? AND round_idx=? AND answered_at IS NULL',at,n,id,row.round_idx)
+   }
    const rows=all('SELECT round_idx,answer_idx,answered_at FROM rounds WHERE day=? AND id=? ORDER BY round_idx ASC',n,id)
    if(rows.length!==5||rows.some((r,idx)=>r.round_idx!==idx||r.answered_at===null))fail('Complete all five rounds first')
    const answers=rows.map(r=>r.answer_idx)
@@ -382,4 +418,4 @@ process.on('SIGTERM',shutdown)
 if(require.main===module){
  server.listen(port,preview?'127.0.0.1':'0.0.0.0')
 }
-module.exports={server,db,today}
+module.exports={server,db,today,progress}

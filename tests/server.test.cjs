@@ -200,6 +200,24 @@ describe('server.cjs API & persistence',()=>{
   assert.ok(Array.isArray(yesterdayField.labels))
  })
 
+ it('records a blank at timeout during grace and recovers missed timeout on submit',async()=>{
+  const init=await req('/game',{body:'{}'})
+  const Cookie=init.cookies.find(c=>c.startsWith('player=')).split(';')[0]
+  const id=Cookie.split('=')[1],day=today()
+  const send=(url,extra={})=>req(url,{headers:{Cookie},body:JSON.stringify({day,...extra})})
+  for(let roundIdx=0;roundIdx<5;roundIdx++){
+   await send('/round/start',{roundIdx})
+   const early=await send('/round/answer',{roundIdx,value:''})
+   assert.equal(early.json.blank,true)
+   if(roundIdx===4)assert.equal((await send('/submit')).res.status,400)
+   db.prepare('UPDATE rounds SET started_at=? WHERE day=? AND id=? AND round_idx=?').run(Date.now()-ROUND_SECONDS[roundIdx]*1000-150,day,id,roundIdx)
+   if(roundIdx!==0)assert.equal((await send('/round/answer',{roundIdx,value:''})).json.timedOut,true)
+  }
+  const result=await send('/submit')
+  assert.equal(result.res.status,200)
+  assert.deepEqual(result.json.scores.find(s=>s.you).points,[0,0,0,0,0])
+ })
+
  it('POST /round/answer enforces 25s + 3s server timer and /submit ignores forged values',async()=>{
   const init=await req('/game',{body:'{}'})
   const playerCookie=init.cookies.find(c=>c.startsWith('player=')).split(';')[0]
@@ -327,4 +345,21 @@ describe('server.cjs API & persistence',()=>{
    assert.equal(waveAns.json.tier.key,'merlion')
   }
  })
+describe('Singapore daily and weekly stats',()=>{
+ it('counts past fields only in lifetime totals, retains streak until midnight and resets Monday',()=>{
+  const {progress}=require('../server.cjs')
+  const monday=21004
+  const put=(n,when=n)=>db.prepare('INSERT INTO plays(day,id,name,answers,created_at) VALUES(?,?,?,?,?)').run(n,'test-streak','A','[-1,-1,-1,-1,-1]',when*86400-28800)
+  assert.equal((monday+3)%7,0)
+  put(monday-4);put(monday-3,monday);put(monday-2);put(monday-1)
+  const before=progress(monday,'test-streak')
+  assert.equal(before.games,4);assert.equal(before.streak,2);assert.equal(before.weekly.length,0)
+  assert.equal(progress(monday+1,'test-streak').streak,0)
+  put(monday);put(monday+1)
+  const after=progress(monday+1,'test-streak')
+  assert.equal(after.streak,4);assert.equal(after.weekly[0].days,2)
+  assert.equal(after.weekly[0].you,true);assert.equal(after.average,0)
+ })
+})
+
 })

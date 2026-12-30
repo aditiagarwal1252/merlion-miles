@@ -9,7 +9,8 @@ nav button{padding:10px 14px}nav button:hover{background:#ffdf9a}
 header{color:#fff9db;text-shadow:2px 2px #392340,0 0 5px #392340;font-size:clamp(13px,1.4vw,20px)}
 h1{margin:2vh auto 12px;line-height:0}h1 svg{width:min(67vw,780px);height:auto;filter:drop-shadow(0 4px #25213e)}
 main{position:absolute;left:50%;transform:translateX(-50%);bottom:6vh;margin:0;width:min(570px,94vw);padding:16px 23px 10px}
-main:has(.launch){text-align:left}
+main:has(.launch){text-align:left;transform:translateX(-50%) scale(.9);transform-origin:center bottom}
+@media(max-width:520px){main:has(.launch){transform:translateX(-50%) scale(.96)}}
 .launch{float:right;width:32%;margin:6px 0 5px 12px}
 .primary{background:#f67348;color:#271e39;box-shadow:inset 0 -5px #d34b3e,0 3px #242340;font:900 21px monospace}
 .primary:hover{background:#ff9957}h2{font:1000 26px monospace;letter-spacing:-1px}
@@ -44,7 +45,16 @@ input.shake{border-color:#d8273c;animation:mmShake .28s ease}
 @media(max-width:800px){nav{padding:10px 0;gap:5px}nav button,#weather{font-size:11px;padding:7px 5px}#weather{margin-right:0;max-width:68vw}#notice{font-size:10px}#quick{top:auto;bottom:26px}h1{margin-top:10px}}
 </style>
 <style>@media(max-width:900px){#weather{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}nav{justify-content:center}#weather{margin:0}}@media(max-width:525px){#weather{max-width:125px}nav{max-width:340px;margin:auto}h1 svg{width:86vw}}</style><style>nav{align-items:center}.ntuBadge{width:64px;flex:none;filter:drop-shadow(0 3px #242340)}@media(max-width:900px){.ntuBadge{width:47px}#weather{max-width:98px}}@media(max-width:525px){.ntuBadge{width:42px}#weather{max-width:95px}}</style><nav><svg class="ntuBadge" role="img" aria-label="NTU" viewBox="0 0 27 15"><rect x=".5" y=".5" width="26" height="14" rx="2" fill="#172e59" stroke="#242340"/><path fill="#fff6d8" d="M5 3h1v1h-1zM9 3h1v1h-1zM11 3h1v1h-1zM12 3h1v1h-1zM13 3h1v1h-1zM14 3h1v1h-1zM15 3h1v1h-1zM17 3h1v1h-1zM21 3h1v1h-1zM5 4h1v1h-1zM6 4h1v1h-1zM9 4h1v1h-1zM13 4h1v1h-1zM17 4h1v1h-1zM21 4h1v1h-1zM5 5h1v1h-1zM6 5h1v1h-1zM9 5h1v1h-1zM13 5h1v1h-1zM17 5h1v1h-1zM21 5h1v1h-1zM5 6h1v1h-1zM7 6h1v1h-1zM9 6h1v1h-1zM13 6h1v1h-1zM17 6h1v1h-1zM21 6h1v1h-1zM5 7h1v1h-1zM8 7h1v1h-1zM9 7h1v1h-1zM13 7h1v1h-1zM17 7h1v1h-1zM21 7h1v1h-1zM5 8h1v1h-1zM8 8h1v1h-1zM9 8h1v1h-1zM13 8h1v1h-1zM17 8h1v1h-1zM21 8h1v1h-1zM5 9h1v1h-1zM9 9h1v1h-1zM13 9h1v1h-1zM18 9h1v1h-1zM19 9h1v1h-1zM20 9h1v1h-1z"/><path fill="#e53350" d="M1 11H26V13H1Z"/></svg><button onclick="settings()" aria-label="Menu and player settings">☰ Menu</button><button id=light onclick="switchLight()">Lighting</button><button id=weather onclick="settings()">Auto</button><button onclick="past()">▣ Past Fields</button><button onclick="rules()">ⓘ How to play</button><button onclick="board()">♜ Leaderboard</button></nav><aside></aside><button id=quick data-audio onclick="sound()">♫ Sound on</button>
-<header><h1>Merlion <span>Miles</span></h1>How well do you know NTU? Go for the rarest answer.</header>
+<style>
+#poster{position:static;display:block;z-index:auto;max-height:43svh;max-width:100%;width:auto;height:auto;margin:auto;border:3px solid #242340;border-radius:10px}
+.tiles,.strip{display:grid;gap:6px;margin:16px 0;grid-template-columns:1fr 1fr}
+.tiles div,.hint,.strip div{background:#ffe9bb;border:2px solid #302747;border-radius:9px;font:700 13px monospace;padding:10px 2px}
+.tiles strong{display:block;font-size:24px;margin-bottom:4px}.strip{grid-template-columns:repeat(7,1fr);gap:3px}
+.strip div{background:#f6f0d9;font-size:12px;border:0}.strip b{display:block;margin-top:6px}.strip .won{background:#b5e6cb}.strip .archive{background:#ffdc84}
+.hint{margin:15px 0;font-size:16px}.statsBtn{background:#ffdf99;border:2px solid #25213e;padding:5px 9px;border-radius:7px;font:bold 13px monospace;margin:4px}
+dialog{overflow:auto;max-width:calc(100vw - 24px);margin:auto}dialog p{line-height:1.4}.resultRows{line-height:1.6;font-size:14px}main:has(.resultRows){max-height:85svh;overflow:auto}
+@media(max-width:520px){.statsBtn{font-size:11px}.chip{font-size:12px;padding:8px}}
+</style><header><h1>Merlion <span>Miles</span></h1>How well do you know NTU? Go for the rarest answer.</header>
 <main></main><div id=notice>Unofficial NTU fan game · <a style="color:inherit" href="/admin">Field desk</a> · <button onclick="contact()">Contact</button></div>
 <dialog><button id=close aria-label=Close onclick="this.parentNode.close()">✕</button><section></section></dialog>
 <script>
@@ -324,7 +334,7 @@ function frame(dt=0.016){
  bgClock+=dt
  const clock=bgClock,t=performance.now()/1000,age=t-start
  const travelTime=TRAVEL_TIME[jet]??1.6,totalActive=travelTime+2.8
- const active=start>0&&age<totalActive
+ const active=cam.mode!=='home'&&start>0&&age<totalActive
  const charge=jet===100?.12:0,flyAge=age-charge
  const x=X+10*scale,y=Y-51*scale
  const reach=active?(REACH[jet]??jet/100):0
@@ -366,7 +376,7 @@ function frame(dt=0.016){
    if(!alive)fireworks.splice(k,1)
   }
  }
- ctx.drawImage(bg,0,0);animateLake(clock);palms(clock);drawMarkers(x,dt);lion(recoil);if(wet)drizzle()
+ ctx.drawImage(bg,0,0);animateLake(clock);palms(clock);if(active&&jet>0&&cam.mode==='track')drawMarkers(x,dt);lion(recoil);if(wet)drizzle()
  for(let k=ripples.length-1;k>=0;k--){
   const rp=ripples[k];if(rp.delay>0){rp.delay-=dt;continue}
   rp.r+=dt*40;rp.alpha-=dt*1.05
@@ -378,7 +388,19 @@ function frame(dt=0.016){
   pt.vy+=210*dt;pt.x+=pt.vx*dt;pt.y+=pt.vy*dt
   ctx.globalAlpha=1-pt.life/pt.max;box(pt.x,pt.y,pt.sz,pt.sz,pt.col);ctx.globalAlpha=1
  }
- if(document.body.className&&!active){ctx.restore();return}
+ if(!active){
+  const span=Math.min(W*(smallView?.125:.095),78),drop=54*scale
+  for(let k=0;k<=span;k+=.5){
+   const u=k/span,v=y+drop*u*u-36*u*(1-u)
+   box(x+k,v,2,4,'#278ed1');box(x+k,v,2,2,'#81eeff')
+   if((k+10000-t*42)%15<5)box(x+k,v,2,1,'#fff')
+  }
+  for(let k=0;k<21;k++){
+   const u=(t*1.65+k*.17)%1
+   box(x+span+Math.sin(k*8)*u*15*scale,y+drop-41*u*(1-u)*scale,2,2,k%3?'#acffff':'#fff')
+  }
+  ctx.restore();return
+ }
  if(active&&flyAge<0){
   const pulse=Math.round(2+Math.sin(age*60)*2)
   oval(x,y,4+pulse,4+pulse,'#ffbe2e');oval(x,y,2,2,'#fff8db')
@@ -456,13 +478,94 @@ async function post(route,body={}){
 }
 async function sync(){
  let data=await post('game')
- fields=data.fields;connected=true
+ fields=data.fields;connected=true;await summary().catch(()=>{})
 }
 const questions=n=>fields[n]?.prompts||[]
 const scores=n=>fields[n]?.scores||[]
 const show=h=>{$('section').innerHTML=h;modal.showModal()}
-function home(){cam.mode='home';topFive();soundLabels();clearInterval(timer);document.body.className='';$('nav').hidden=false;$('nav').style.display='';let r=get(day());main.innerHTML='<button class="primary launch" onclick="play(day())">'+(r?'Results':'Begin →')+'</button><h2>Field #'+(day()%365+1)+'</h2><small>5 prompts · 30s → 10s</small><p>● '+scores(day()).length+' finished today</p><div class=center>'+(scores(day()).length?clean(scores(day())[0].name)+' leads with '+scores(day())[0].score+' m':'Be the first to finish!')+' <button class=link onclick="board()">Full board →</button><hr><button class=link onclick="yesterday()">What everyone said yesterday</button><br><button class=link onclick="suggest()">Got a question idea? Suggest one</button></div>'}
-function rules(){show('<h2>How to play</h2><small>Rounds start at 30 s and get 5 s shorter each round (30, 25, 20, 15, 10 s). Five ticks warn you when time is running out.</small><p>Give one valid answer before time runs out. Unrecognised answers can be retried without resetting the clock.</p><article>Campus Classic · 10 m<br>Spine Regular · 30 m<br>Hall Insider · 60 m<br>Hive Hidden Gem · 85 m<br>One in a Merlion · 100 m</article><p>Five rounds, up to 500 m. New game at midnight Singapore time.</p><small>Unique answers earn 100 m. Other answers earn 85, 60, 30 or 10 m at up to 5%, 15%, 30% or over 30% of finishes. Scores can change as more people play.</small>')}
+let personal=null
+const summary=()=>post('progress').then(data=>personal=data)
+function streakLabel(){return '🔥 '+(personal?.streak||0)+(personal?.streak===1?' day':' days')+' · My stats'}
+function metrics(){
+ const p=personal
+ const tiles=[['Daily streak',p.streak+'d'],['Games',p.games],['Best',p.games?p.best+' m':'—'],['Average',p.games?p.average+' m':'—']]
+ return '<div class=tiles>'+tiles.map(([a,b])=>'<div><strong>'+b+'</strong>'+a+'</div>').join('')+'</div>'
+}
+async function stats(){
+ show('<h2>My stats</h2><div id=statsPanel>Loading…</div>')
+ try{const p=await summary()
+ if(!$('#statsPanel'))return
+ let strip=''
+ for(let k=p.now-6;k<=p.now;k++){
+  const item=p.recent.find(v=>v.day===k)
+  strip+='<div class="'+(item?.onTime?'won':item?'archive':'')+'">'+['Su','Mo','Tu','We','Th','Fr','Sa'][(k+4)%7]+'<b>'+ (item?item.score:'–')+'</b></div>'
+ }
+ $('#statsPanel').innerHTML=metrics()+'<h3>Last 7 days · metres</h3><div class=strip>'+strip+'</div><p>'+(p.recent.some(h=>h.day===p.now&&h.onTime)?'Today’s field is complete!':p.streak?'Finish today to keep your streak.':'Finish today’s field to start a streak.')+'</p><small>Green days count toward streaks. Gold marks past fields, which count toward lifetime stats only. Practice is excluded. Stats follow this browser’s player cookie.</small><p><button class=chip onclick="weekly()">Weekly leaderboard →</button></p>'
+ }catch{if($('#statsPanel'))$('#statsPanel').textContent='Stats unavailable. Please try again.'}
+}
+function tabs(week){return '<p><button class=chip aria-pressed="'+!week+'" onclick="board()">Daily</button> <button class=chip aria-pressed="'+week+'" onclick="weekly()">Weekly</button></p>'}
+async function weekly(){
+ show('<h2>Leaderboard</h2>'+tabs(true)+'<div id=weekly>Loading…</div>')
+ try{
+ const p=await summary()
+ if(!$('#weekly'))return
+ let rank=0
+ $('#weekly').innerHTML='<h3>'+weekday(p.monday)+' – '+weekday(p.monday+6)+'</h3><small>Total metres from same-day finishes. Resets Monday at midnight in Singapore.</small><p></p>'+(p.weekly.map((r,j)=>{
+ if(!j||r.score!==p.weekly[j-1].score)rank=j+1
+ return '<div class="rank '+(r.you?'mine':'')+'"><b>#'+rank+'</b><span>'+clean(r.name)+(r.you?' (you)':'')+'</span><small>'+r.days+'d</small><strong>'+r.score+' m</strong></div>'
+ }).join('')||'<p>No finishes this week yet.</p>')+'<button class=link onclick="stats()">My stats</button>'
+ }catch{if($('#weekly'))$('#weekly').textContent='Could not load this week. Please retry.'}
+}
+function guide(j=0){
+ const cards=[
+ ['Five rounds at NTU','30 → 25 → 20 → 15 → 10 s','Give one answer per prompt. Tap Launch or press Enter. If it misses, try again before time runs out.'],
+ ['Think like an insider','10 · 30 · 60 · 85 · 100 m','Less common answers send the water farther. Starting popularity and player guesses both count. A unique guess can still be common.'],
+ ['Keep the streak going','Five rounds · 500 m max','Finish today’s field by midnight Singapore time. Your first score counts. Replays are for practice, and you can share a card without giving away answers.']]
+ const [title,badge,body]=cards[j]
+ show('<small>QUICK TOUR &nbsp; '+(j+1)+' / 3</small><h2 style="margin-top:14px">'+title+'</h2><div class=hint>'+badge+'</div><p>'+body+'</p><button class=primary onclick="'+(j===2?'endGuide()':'guide('+(j+1)+')')+'">'+(j===2?'Got it!':'Next →')+'</button>'+(j?'<button class=link onclick="guide('+(j-1)+')">Back</button>':'')+(j<2?'<button class=link onclick="endGuide()">Skip tour</button>':''))
+}
+function endGuide(){localStorage.milesTour='seen';modal.close()}
+function resultText(){return 'Merlion Miles · '+date(d)+(practice?' · Practice':'')+' · '+total+'/500 m '+roundPoints().map(v=>v===100?'🏆':v>=60?'🌊':v?'💧':'▫️').join('')}
+function roundPoints(){return historyList.map(v=>Number(v.match(/(\d+) m$/)?.[1]||0))}
+function card(story=false){
+ show('<h2>Share result</h2><p><button class=chip aria-pressed="'+!story+'" onclick="card(false)">Square</button> <button class=chip aria-pressed="'+story+'" onclick="card(true)">Story</button></p><canvas id=poster width=1080 height='+(story?1920:1080)+'></canvas><p><button class=chip id=download>Save PNG</button> <button class=chip id=sendPic>Share image</button> <button class=chip onclick="shareScore(this)">Copy text</button></p><small id=shareHint>Save the image for Instagram Stories or Telegram.</small>')
+ const pic=$('#poster'),g=pic.getContext('2d'),h=pic.height,pad=story?260:0
+ g.imageSmoothingEnabled=false
+ const grad=g.createLinearGradient(0,0,0,h)
+ grad.addColorStop(0,'#383477');grad.addColorStop(.56,'#ff9983');grad.addColorStop(1,'#ffc485')
+ g.fillStyle=grad;g.fillRect(0,0,1080,h)
+ for(let k=0;k<62;k++){g.fillStyle='#fff4c8';g.fillRect(k*157%1080,k*331%(h*.55),5,5)}
+ const textAt=(str,y,size,color='#fff6db')=>{g.font='900 '+size+'px monospace';g.fillStyle=color;g.textAlign='center';g.fillText(str,540,y,980)}
+ textAt('MERLION MILES',pad+116,96)
+ textAt('NTU   /   '+date(d)+(practice?'   /   PRACTICE':''),pad+182,34)
+ textAt(total+' m',pad+365,178)
+ textAt('OUT OF 500 METRES',pad+430,33)
+ const strip=story?780:310
+ Object.assign(cam,{x:W/2,y:H/2,zoom:1,pulse:0,mode:"home"});frame(0)
+ const srcH=Math.min(c.height,c.width*strip/1080),srcW=srcH*1080/strip
+ const srcY=Math.max(0,Math.min(c.height-srcH,c.height*horizon/H-srcH*.60))
+ g.drawImage(c,0,srcY,srcW,srcH,0,h-strip,1080,strip)
+ const top=pad+490
+ roundPoints().forEach((v,j)=>{
+ const x=56+198*j
+ g.fillStyle='#211f40';g.fillRect(x,top,176,164)
+ g.fillStyle=v===100?'#ffcc57':'#fff6db';g.fillRect(x+6,top+6,164,146)
+ g.fillStyle='#252343';g.font='bold 30px monospace';g.fillText('R'+(j+1),x+88,top+52)
+ g.font='900 47px monospace';g.fillText(v+'m',x+88,top+116)
+ })
+ textAt('How far can you go?',top+223,39,'#252343')
+ const name='Merlion-Miles-'+date(d)+(story?'-story':'')+'.png'
+ $('#download').onclick=()=>{let link=document.createElement('a');link.download=name;link.href=pic.toDataURL();link.click()}
+ const send=$('#sendPic');send.disabled=true
+ pic.toBlob(blob=>{
+ const file=new File([blob],name,{type:'image/png'})
+ if(!navigator.canShare?.({files:[file]})){send.hidden=true;return}
+ send.disabled=false;send.onclick=async()=>{try{await navigator.share({files:[file],title:'Merlion Miles'})}catch(e){if(e.name!=='AbortError')$('#shareHint').textContent='Save the PNG and share it from your photos.'}}
+ })
+}
+
+function home(){cam.mode='home';topFive();soundLabels();clearInterval(timer);document.body.className='';$('nav').hidden=false;$('nav').style.display='';let r=get(day());main.innerHTML='<button class="primary launch" onclick="play(day())">'+(r?'Results':'Begin →')+'</button><h2>Field #'+(day()%365+1)+'</h2><small>5 prompts · 30s → 10s</small><p><button class=statsBtn onclick="stats()">'+streakLabel()+'</button> <small>'+scores(day()).length+' finished</small></p><div class=center>'+(scores(day()).length?clean(scores(day())[0].name)+' leads with '+scores(day())[0].score+' m':'Be the first to finish!')+' <button class=link onclick="board()">Full board →</button><hr><button class=link onclick="yesterday()">What everyone said yesterday</button><br><button class=link onclick="suggest()">Got a question idea? Suggest one</button></div>'}
+function rules(){show('<h2>How to play</h2><small>Rounds start at 30 s and get 5 s shorter each round (30, 25, 20, 15, 10 s). Five ticks warn you when time is running out.</small><p>Give one valid answer before time runs out. Unrecognised answers can be retried without resetting the clock.</p><article>Campus Classic · 10 m<br>Spine Regular · 30 m<br>Hall Insider · 60 m<br>Hive Hidden Gem · 85 m<br>One in a Merlion · 100 m</article><p>Five rounds, up to 500 m. New game at midnight Singapore time.</p><small>Each answer starts with a popularity weight. Your answer’s share includes those weights and real guesses. At most 2% earns 100 m, then 5% earns 85 m, 15% earns 60 m and 30% earns 30 m. Higher shares earn 10 m. A unique unweighted answer earns 100 m. Scores can change as people play.</small><p><button class=chip onclick="guide()">Replay tour</button></p>')}
 let audioCtx,enabled=localStorage.sound!=='off',practice=false
 function tone(f,duration=.07,delay=0,type='triangle'){
  if(!enabled)return
@@ -522,7 +625,7 @@ function standings(n){
 }
 function topFive(){$('aside').innerHTML='<h3>🏆 Today’s top 5</h3>'+standings(day()).slice(0,5).join('')+'<button class=link onclick="board()">Full board →</button>'}
 function board(n=day()){
- show('<h2>Leaderboard</h2><div class=months><button aria-label="Older field" '+(n<=day()-6?'disabled':'')+' onclick="board('+(n-1)+')">‹</button>Field #'+(n%365+1)+' · '+weekday(n)+'<button aria-label="Newer field" '+(n>=day()?'disabled':'')+' onclick="board('+(n+1)+')">›</button></div><small>💧 = 100 m answers</small><p>'+(get(n)?'Your first score counts.':'Play to join this board.')+'</p>'+standings(n).join('')+'<button class=link onclick="settings()">Edit your name</button>')
+ show('<h2>Leaderboard</h2>'+tabs(false)+'<div class=months><button aria-label="Older field" '+(n<=day()-6?'disabled':'')+' onclick="board('+(n-1)+')">‹</button>Field #'+(n%365+1)+' · '+weekday(n)+'<button aria-label="Newer field" '+(n>=day()?'disabled':'')+' onclick="board('+(n+1)+')">›</button></div><small>💧 = 100 m answers</small><p>'+(get(n)?'Your first score counts.':'Play to join this board.')+'</p>'+standings(n).join('')+'<button class=link onclick="settings()">Edit your name</button>')
 }
 function yesterday(){
  const k=day()-1
@@ -532,7 +635,7 @@ function suggest(){show('<h2>Suggest a prompt</h2><textarea maxlength=240 placeh
 async function saveIdea(){let text=$('textarea').value.trim();if(!text)return;try{await post('idea',{text});show('<h2>Thanks!</h2>Your idea is in the review queue.')}catch{$('section small').textContent='Could not send. Please retry.'}}
 function play(n,replay=false){practice=replay;modal.close();d=n;i=total=0;historyList=[];$('nav').style.display='none';document.body.className='spray';let r=get(n);if(r&&!practice){total=r.total;historyList=r.historyList;cam.mode='home';return finish()}cam.mode='merlion';round()}
 async function round(){
- jet=0;checking=false;cam.mode='merlion';let lastTick=6
+ jet=0;start=0;checking=false;cam.mode='merlion';let lastTick=6
  const secs=ROUND_SECONDS[i]||25,q=questions(d)[i]
  main.innerHTML='<p>'+(practice?'Practice · ':'')+'Round '+(i+1)+' / 5 · '+total+' m</p><h2>'+clean(q)+'</h2><progress max='+secs+' value='+secs+'></progress><div id=time>'+secs+' s</div><form><input aria-label="Answer" placeholder="Your answer" autocomplete=off maxlength=80><div class=missMsg id=miss></div><button class=primary>Launch!</button></form>'
  $('main input').focus()
@@ -595,15 +698,18 @@ async function submitScore(){
  fields[d]={...fields[d],...result}
  let me=result.scores.find(x=>x.you)
  total=me.score;historyList=historyList.map((s,k)=>s.replace(/ · \d+ m$/,' · '+me.points[k]+' m'));save()
- btn.textContent='Results';btn.onclick=finish
+ btn.textContent='Results';btn.onclick=finish;summary().then(()=>{if($('#resultStats'))$('#resultStats').textContent=streakLabel()}).catch(()=>{})
  }catch{btn.textContent='Retry save';btn.onclick=submitScore}
  btn.disabled=false
 }
 function save(){try{localStorage['field-v2-'+d]=JSON.stringify({total,historyList})}catch{$('#notice').textContent='Storage unavailable · score not saved'}}
-function finish(){cam.mode='home';document.body.className='';main.innerHTML='<h2>'+(practice?'Practice · ':'')+total+' / 500 m</h2>'+historyList.join('<br>')+'<button class=primary onclick="shareScore()">Copy result</button><button onclick="play(d,true)">Replay for fun</button><button onclick="board(d)">Leaderboard</button><button onclick="home()">Home</button>'}
-async function shareScore(){let s='Merlion Miles · '+date(d)+' · '+total+'/500 m '+historyList.map(x=>+x.split(' · ')[1].split(' ')[0]>=60?'🌊':'💧').join('');try{await navigator.clipboard.writeText(s);$('.primary').textContent='Copied!'}catch{show('<textarea readonly>'+s+'</textarea>')}}
+function finish(){
+ cam.mode='home';document.body.className=''
+ main.innerHTML='<small>'+(practice?'Practice · ':'')+weekday(d)+'</small><h2>'+total+' / 500 m</h2><div class=resultRows>'+historyList.join('<br>')+'</div><button id=resultStats class=statsBtn onclick="stats()">'+streakLabel()+'</button><button class=primary onclick="card()">Share result ↗</button><button onclick="play(d,true)">Replay for fun</button><button onclick="board(d)">Leaderboard</button><button onclick="home()">Home</button>'
+}
+async function shareScore(btn){const s=resultText();try{await navigator.clipboard.writeText(s);btn.textContent='Copied!'}catch{$('#shareHint').textContent=s}}
 async function boot(){
- try{await sync();home()}catch{main.innerHTML='<h2>Game server offline</h2><p>Open the game through its Node server.</p><button onclick="boot()">Retry</button>'}
+ try{await sync();home();if(!localStorage.milesTour){guide();modal.addEventListener('close',()=>{localStorage.milesTour='seen'},{once:true})}}catch{main.innerHTML='<h2>Game server offline</h2><p>Open the game through its Node server.</p><button onclick="boot()">Retry</button>'}
 }
 boot()
 setInterval(async()=>{if(connected&&$('nav').style.display!=='none'&&!modal.open){try{await sync();if($('nav').style.display!=='none')home()}catch{}}},60000)
