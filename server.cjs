@@ -1,14 +1,28 @@
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto')
 const {DatabaseSync}=require('node:sqlite')
-const {Q,ROUND_SECONDS,norm,parseAnswerGroup,promptSeeds,matchAnswer,TIERS,scoreTier}=require('./bank.cjs')
+const {Q,BANK_ITEMS,ROUND_SECONDS,norm,parseAnswerGroup,promptSeeds,matchAnswer,TIERS,scoreTier}=require('./bank.cjs')
 
 class HttpError extends Error{
  constructor(status,message){super(message);this.status=status}
 }
 const fail=(msg,status=400)=>{throw new HttpError(status,msg)}
 
+try{
+ const envPath=path.join(__dirname,'.env')
+ if(fs.existsSync(envPath)){
+  for(const line of fs.readFileSync(envPath,'utf8').split(/\r?\n/)){
+   const m=line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/)
+   if(!m||process.env[m[1]]!==undefined)continue
+   process.env[m[1]]=m[2].replace(/^(['"])(.*)\1$/,'$2')
+  }
+ }
+}catch{}
+
 const preview=process.argv.includes('--preview')
 const port=process.env.PORT!==undefined?Number(process.env.PORT):8155
+const GOOGLE_CLIENT_ID=process.env.GOOGLE_CLIENT_ID??'854254607078-jgnauakqqeu67hdstlkmo12il5t79npt.apps.googleusercontent.com'
+const TELEGRAM_BOT_TOKEN=process.env.TELEGRAM_BOT_TOKEN||''
+const TELEGRAM_BOT_USERNAME=process.env.TELEGRAM_BOT_USERNAME||process.env.TELEGRAM_BOT_NAME||'merlionmilesbot'
 const accounts=['OWNER_KEY','EDITOR_KEY'].map(k=>process.env[k])
 if(!preview&&(!accounts.every(v=>v&&v.length>=24)||accounts[0]===accounts[1])){
  throw Error('Set distinct OWNER_KEY and EDITOR_KEY (24+ random characters each)')
@@ -57,6 +71,23 @@ CREATE TABLE IF NOT EXISTS unmatched_guesses(
  count INTEGER NOT NULL DEFAULT 1,
  PRIMARY KEY(day,prompt_idx,norm_guess)
 );
+CREATE TABLE IF NOT EXISTS users(
+ id TEXT PRIMARY KEY,
+ display_name TEXT NOT NULL,
+ created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_identities(
+ provider TEXT NOT NULL,
+ provider_id TEXT NOT NULL,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY(provider,provider_id)
+);
+CREATE TABLE IF NOT EXISTS user_sessions(
+ token_hash TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ expires_at INTEGER NOT NULL
+);
 `)
 
 const all=(sql,...v)=>db.prepare(sql).all(...v)
@@ -82,20 +113,54 @@ if(!all('PRAGMA table_info(plays)').some(col=>col.name==='play_id')){
  COMMIT;`)
 }
 
+if(!all('PRAGMA table_info(plays)').some(col=>col.name==='user_id')){
+ db.exec('ALTER TABLE plays ADD COLUMN user_id TEXT')
+}
+
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_ideas_done_id ON ideas(done, id DESC);
 CREATE INDEX IF NOT EXISTS idx_plays_day_hidden ON plays(day, hidden);
+CREATE INDEX IF NOT EXISTS idx_plays_user_day ON plays(user_id, day);
 CREATE INDEX IF NOT EXISTS idx_starts_day ON starts(day);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
 `)
 
 const today=()=>Math.floor((Date.now()+28800000)/86400000)
 const cleanName=raw=>String(raw??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,18)||'Anonymous Lion'
+const BANK_BY_CAT=(()=>{
+ const groups=new Map()
+ for(const item of BANK_ITEMS){
+  if(!groups.has(item.category))groups.set(item.category,[])
+  groups.get(item.category).push([item.prompt,item.answers.join(',')])
+ }
+ // Deterministic shuffle per category so rounds don't follow file order
+ let s=20260809
+ const nextRand=()=>{s=(s*16807)%2147483647;return s/2147483647}
+ for(const arr of groups.values()){
+  for(let i=arr.length-1;i>0;i--){
+   const j=Math.floor(nextRand()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]]
+  }
+ }
+ return [...groups.entries()]
+})()
+
 const pick=n=>{
  const f=one("SELECT items FROM fields WHERE day=? AND status='Scheduled'",n)
- return f?JSON.parse(f.items):Array.from({length:5},(_,j)=>Q[(n+j)%Q.length])
+ if(f)return JSON.parse(f.items)
+ const numCats=BANK_BY_CAT.length
+ const q=Math.floor(n/numCats),r=((n%numCats)+numCats)%numCats,skip=r
+ const chosen=[]
+ for(let c=0;c<numCats;c++){
+  if(c===skip)continue
+  const arr=BANK_BY_CAT[c][1]
+  const occ=q*(numCats-1)+(r+1-(r>=c?1:0))
+  chosen.push(arr[((occ%arr.length)+arr.length)%arr.length])
+ }
+ const rot=((n%chosen.length)+chosen.length)%chosen.length
+ return chosen.slice(rot).concat(chosen.slice(0,rot))
 }
 
-function ranking(n,id,visit){
+function ranking(n,id,visit,authUser=null){
  const qs=pick(n),rows=all('SELECT play_id AS num,* FROM plays WHERE day=?',n),counts=qs.map(()=>({}))
  const seedWeights=qs.map(([,a])=>promptSeeds(a))
  const seedTotals=seedWeights.map(sw=>sw.reduce((s,w)=>s+w,0))
@@ -109,12 +174,13 @@ function ranking(n,id,visit){
    const realCount=counts[i][j]||0,seedWeight=seedWeights[i][j]||0
    return scoreTier(realCount+seedWeight,rows.length+seedTotals[i],true,realCount,seedWeight).distance
   })
+  const isYou=authUser?r.user_id===authUser.id:r.id===id
   const result={
    name:r.hidden?'Anonymous Lion':r.name,
    score:points.reduce((a,b)=>a+b,0),
    rare:points.filter(p=>p===100).length,
-   you:r.id===id,
-   points:r.id===id?points:undefined
+   you:isYou,
+   points:isYou?points:undefined
   }
   visit?.(r,result)
   return result
@@ -122,21 +188,60 @@ function ranking(n,id,visit){
  return {scores,counts}
 }
 
-function progress(now,id){
+function computeStats(now,guestId,authUser=null){
+ const rows=authUser
+  ?all('SELECT DISTINCT day FROM plays WHERE user_id=? ORDER BY day ASC',authUser.id)
+  :all('SELECT DISTINCT day FROM plays WHERE id=? AND user_id IS NULL ORDER BY day ASC',guestId)
+ const playedDays={}
+ let totalPlayed=0,bestScore=0,sumScore=0,totalRare=0
+ for(const {day:d} of rows){
+  let found=null
+  ranking(d,guestId,(_,res)=>{if(res.you)found=res},authUser)
+  if(!found)continue
+  playedDays[d]={score:found.score,rare:found.rare}
+  totalPlayed++
+  sumScore+=found.score
+  if(found.score>bestScore)bestScore=found.score
+  totalRare+=found.rare
+ }
+ const daySet=new Set(Object.keys(playedDays).map(Number))
+ let currentStreak=0
+ for(let k=daySet.has(now)?now:now-1;daySet.has(k);k--)currentStreak++
+ let longestStreak=0,runLen=0,prev=null
+ for(const d of [...daySet].sort((a,b)=>a-b)){
+  runLen=prev!==null&&d===prev+1?runLen+1:1
+  if(runLen>longestStreak)longestStreak=runLen
+  prev=d
+ }
+ return {
+  currentStreak,
+  longestStreak,
+  totalPlayed,
+  bestScore,
+  avgScore:totalPlayed?Math.round(sumScore/totalPlayed):0,
+  totalRare,
+  playedDays
+ }
+}
+
+function progress(now,id,authUser=null){
  const monday=now-(now+3)%7
  const week=new Map(),history=[]
- const days=new Set(all('SELECT day FROM plays WHERE id=? AND day<=?',id,now).map(v=>v.day))
+ const days=new Set((authUser
+  ?all('SELECT day FROM plays WHERE user_id=? AND day<=?',authUser.id,now)
+  :all('SELECT day FROM plays WHERE id=? AND user_id IS NULL AND day<=?',id,now)).map(v=>v.day))
  for(let k=monday;k<=now;k++)days.add(k)
  for(const k of [...days].sort((a,b)=>b-a)){
   ranking(k,id,(row,result)=>{
    const onTime=Math.floor((row.created_at+28800)/86400)===k
    if(result.you)history.push({day:k,score:result.score,onTime})
    if(k<monday||!onTime)return
-   let entry=week.get(row.id)
-   if(!entry){entry={name:result.name,score:0,days:0,you:result.you};week.set(row.id,entry)}
+   const wkKey=row.user_id?('u:'+row.user_id):row.id
+   let entry=week.get(wkKey)
+   if(!entry){entry={name:result.name,score:0,days:0,you:result.you};week.set(wkKey,entry)}
    entry.score+=result.score;entry.days++
    if(row.hidden)entry.name='Anonymous Lion'
-  })
+  },authUser)
  }
  const played=new Set(history.filter(h=>h.onTime).map(h=>h.day))
  let streak=0
@@ -156,7 +261,9 @@ const RATE_LIMITS={
  '/round/answer':{max:60,win:60000},
  '/submit':{max:60,win:60000},
  '/progress':{max:60,win:60000},
- '/game':{max:60,win:60000}
+ '/game':{max:60,win:60000},
+ '/auth/google':{max:15,win:60000},
+ '/auth/telegram':{max:15,win:60000}
 }
 function clientIp(req){
  if(process.env.TRUST_PROXY==='1'){
@@ -184,8 +291,69 @@ const cleanupTimer=setInterval(()=>{
   const fresh=list.filter(t=>now-t<win)
   if(fresh.length)routeHits.set(k,fresh);else routeHits.delete(k)
  }
+ try{run('DELETE FROM user_sessions WHERE expires_at <= unixepoch()')}catch{}
 },60000)
 cleanupTimer.unref()
+
+const sha256=v=>crypto.createHash('sha256').update(v).digest('hex')
+const providerCfg=()=>({
+ google:Boolean(GOOGLE_CLIENT_ID),
+ telegram:Boolean(TELEGRAM_BOT_TOKEN),
+ googleClientId:GOOGLE_CLIENT_ID||null,
+ telegramBotUsername:TELEGRAM_BOT_USERNAME||null
+})
+function getUserSession(cookies){
+ const raw=cookies.match(/(?:^|; )user_session=([a-f0-9]{64})/)?.[1]
+ if(!raw)return null
+ const row=one('SELECT u.id,u.display_name FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>unixepoch()',sha256(raw))
+ if(!row)return null
+ const providers=all('SELECT provider FROM user_identities WHERE user_id=?',row.id).map(r=>r.provider)
+ return {id:row.id,name:row.display_name,providers}
+}
+function mergeGuestToUser(guestId,userId){
+ db.exec('BEGIN IMMEDIATE')
+ try{
+  const guestPlays=all('SELECT play_id,day,user_id FROM plays WHERE id=?',guestId)
+  const blockedDays=new Set()
+  for(const gp of guestPlays){
+   if(gp.user_id&&gp.user_id!==userId){blockedDays.add(gp.day);continue}
+   if(!gp.user_id&&!one('SELECT 1 FROM plays WHERE user_id=? AND day=?',userId,gp.day)){
+    run('UPDATE plays SET user_id=? WHERE play_id=?',userId,gp.play_id)
+   }else if(!gp.user_id){
+    blockedDays.add(gp.day)
+   }
+  }
+  const uid='u:'+userId
+  for(const st of all('SELECT day FROM starts WHERE id=?',guestId)){
+   if(!blockedDays.has(st.day))run('INSERT OR IGNORE INTO starts(day,id) VALUES(?,?)',st.day,uid)
+  }
+  for(const rd of all('SELECT day,round_idx,started_at,answered_at,answer_idx,raw_guess FROM rounds WHERE id=?',guestId)){
+   if(!blockedDays.has(rd.day))run('INSERT OR IGNORE INTO rounds(day,id,round_idx,started_at,answered_at,answer_idx,raw_guess) VALUES(?,?,?,?,?,?,?)',rd.day,uid,rd.round_idx,rd.started_at,rd.answered_at,rd.answer_idx,rd.raw_guess)
+  }
+  db.exec('COMMIT')
+ }catch(e){db.exec('ROLLBACK');throw e}
+}
+function upsertUserIdentity(provider,providerId,suggestedName,guestId,cookieFn,existingUser=null){
+ const nowSec=Math.floor(Date.now()/1000)
+ const row=one('SELECT user_id FROM user_identities WHERE provider=? AND provider_id=?',provider,providerId)
+ let userId=row?.user_id
+ if(!userId){
+  if(existingUser){
+   userId=existingUser.id
+  }else{
+   userId=crypto.randomBytes(16).toString('hex')
+   run('INSERT INTO users(id,display_name,created_at) VALUES(?,?,?)',userId,cleanName(suggestedName),nowSec)
+  }
+  run('INSERT OR IGNORE INTO user_identities(provider,provider_id,user_id,created_at) VALUES(?,?,?,?)',provider,providerId,userId,nowSec)
+ }
+ mergeGuestToUser(guestId,userId)
+ const rawTok=token(),exp=nowSec+2592000
+ run('INSERT INTO user_sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',sha256(rawTok),userId,exp)
+ cookieFn('user_session',rawTok,2592000)
+ const user=one('SELECT id,display_name FROM users WHERE id=?',userId)
+ const providers=all('SELECT provider FROM user_identities WHERE user_id=?',userId).map(r=>r.provider)
+ return {id:user.id,name:user.display_name,providers}
+}
 
 const server=http.createServer(async(req,res)=>{
  const setCookies=[]
@@ -211,9 +379,16 @@ const server=http.createServer(async(req,res)=>{
     'Content-Type':'text/html; charset=utf-8',
     'Cache-Control':'no-store',
     'X-Frame-Options':'DENY',
-    'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api-open.data.gov.sg; frame-ancestors 'none';"
+    'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://telegram.org; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: https:; frame-src https://accounts.google.com https://oauth.telegram.org; connect-src 'self' https://api-open.data.gov.sg https://accounts.google.com https://oauth2.googleapis.com; frame-ancestors 'none';"
    })
    return res.end(fs.readFileSync(path.join(__dirname,route.startsWith('/admin')?'admin.html':'index.html')))
+  }
+  if(req.method==='GET'&&route==='/auth/me'){
+   const cookies=req.headers.cookie||''
+   let guestId=cookies.match(/(?:^|; )player=([a-f0-9]{64})/)?.[1]
+   if(!guestId){guestId=token();cookie('player',guestId,31536000)}
+   const authUser=getUserSession(cookies)
+   return send({user:authUser,providers:providerCfg(),stats:computeStats(now,guestId,authUser)})
   }
   const ct=(req.headers['content-type']||'').split(';')[0].trim().toLowerCase()
   if(req.method!=='POST'||ct!=='application/json'||(req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)){
@@ -224,8 +399,10 @@ const server=http.createServer(async(req,res)=>{
   const b=JSON.parse(raw),n=b.day,valid=Number.isInteger(n)&&n<=now&&n>=now-6
   const cookies=req.headers.cookie||''
   const sid=cookies.match(/(?:^|; )admin=([a-f0-9]+)/)?.[1],session=sessions.get(sid)
-  let id=cookies.match(/(?:^|; )player=([a-f0-9]{64})/)?.[1]
-  if(!id){id=token();cookie('player',id,31536000)}
+  let guestId=cookies.match(/(?:^|; )player=([a-f0-9]{64})/)?.[1]
+  if(!guestId){guestId=token();cookie('player',guestId,31536000)}
+  const authUser=getUserSession(cookies)
+  const id=authUser?'u:'+authUser.id:guestId
 
   const ip=clientIp(req)
   checkRate(route,ip)
@@ -240,18 +417,57 @@ const server=http.createServer(async(req,res)=>{
    return send({ok:true})
   }
   if(route==='/logout'){sessions.delete(sid);cookie('admin','',0);return send({ok:true})}
-  if(route==='/progress')return send(progress(now,id))
+  if(route==='/auth/logout'){
+   const rawTok=cookies.match(/(?:^|; )user_session=([a-f0-9]{64})/)?.[1]
+   if(rawTok)run('DELETE FROM user_sessions WHERE token_hash=?',sha256(rawTok))
+   cookie('user_session','',0)
+   return send({ok:true})
+  }
+  if(route==='/auth/me'){
+   return send({user:authUser,providers:providerCfg(),stats:computeStats(now,guestId,authUser)})
+  }
+  if(route==='/auth/google'){
+   if(!GOOGLE_CLIENT_ID)fail('Google Sign-In not configured')
+   if(typeof b.credential!=='string'||b.credential.length<20)fail('Invalid Google credential',401)
+   const vr=await fetch('https://oauth2.googleapis.com/tokeninfo?id_token='+encodeURIComponent(b.credential),{signal:AbortSignal.timeout(8000)})
+   if(!vr.ok)fail('Invalid Google token',401)
+   const info=await vr.json()
+   const emailOk=info.email_verified===undefined||info.email_verified==='true'||info.email_verified===true
+   if(info.aud!==GOOGLE_CLIENT_ID||!emailOk||!['accounts.google.com','https://accounts.google.com'].includes(info.iss)||Number(info.exp)*1000<=Date.now()||typeof info.sub!=='string'){
+    fail('Google token verification failed',401)
+   }
+   const user=upsertUserIdentity('google',info.sub,info.name||info.given_name||'NTU Lion',guestId,cookie,authUser)
+   return send({ok:true,user,providers:providerCfg(),stats:computeStats(now,guestId,user)})
+  }
+  if(route==='/auth/telegram'){
+   if(!TELEGRAM_BOT_TOKEN)fail('Telegram Login not configured')
+   const tgId=b.id!==undefined&&b.id!==null?String(b.id):''
+   if(!/^\d+$/.test(tgId)||!Number.isInteger(Number(b.auth_date))||typeof b.hash!=='string'||!/^[a-f0-9]{64}$/i.test(b.hash))fail('Invalid Telegram payload',401)
+   if(Math.abs(Math.floor(Date.now()/1000)-Number(b.auth_date))>86400)fail('Telegram login expired',401)
+   const checkStr=Object.keys(b)
+    .filter(k=>k!=='hash'&&b[k]!==undefined&&b[k]!==null&&b[k]!=='')
+    .sort()
+    .map(k=>k+'='+b[k])
+    .join('\n')
+   const secret=crypto.createHash('sha256').update(TELEGRAM_BOT_TOKEN).digest()
+   const expected=crypto.createHmac('sha256',secret).update(checkStr).digest()
+   const actual=Buffer.from(b.hash,'hex')
+   if(expected.length!==actual.length||!crypto.timingSafeEqual(expected,actual))fail('Invalid Telegram signature',401)
+   const user=upsertUserIdentity('telegram',tgId,b.first_name||b.username||'NTU Lion',guestId,cookie,authUser)
+   return send({ok:true,user,providers:providerCfg(),stats:computeStats(now,guestId,user)})
+  }
+  if(route==='/progress')return send({...progress(now,guestId,authUser),user:authUser})
   if(route==='/game'){
    const fields={}
    for(let k=now-6;k<=now;k++){
-    const qs=pick(k),r=ranking(k,id),played=r.scores.some(s=>s.you)
+    const qs=pick(k),r=ranking(k,guestId,null,authUser),played=r.scores.some(s=>s.you)
     fields[k]={
      prompts:qs.map(([q])=>q),
      ...r,
      labels:(k===now-1||played)?qs.map(([,a])=>a.split(',').map(x=>parseAnswerGroup(x).canonical)):undefined
     }
    }
-   return send({now,fields,roundSeconds:ROUND_SECONDS})
+   return send({now,fields,roundSeconds:ROUND_SECONDS,user:authUser,providers:providerCfg(),stats:computeStats(now,guestId,authUser)})
   }
   if(route==='/idea'){
    if(typeof b.text!=='string')fail('Enter a short question')
@@ -266,7 +482,7 @@ const server=http.createServer(async(req,res)=>{
    if(!Number.isInteger(roundIdx)||roundIdx<0||roundIdx>4)fail('Invalid round index')
    let startedAt=Date.now()
    if(!practice){
-    if(one('SELECT 1 FROM plays WHERE day=? AND id=?',n,id))fail('Already completed this field')
+    if(authUser?one('SELECT 1 FROM plays WHERE day=? AND user_id=?',n,authUser.id):one('SELECT 1 FROM plays WHERE day=? AND id=? AND user_id IS NULL',n,guestId))fail('Already completed this field')
     run('INSERT OR IGNORE INTO starts VALUES(?,?)',n,id)
     run('INSERT OR IGNORE INTO rounds(day,id,round_idx,started_at) VALUES(?,?,?,?)',n,id,roundIdx,startedAt)
     startedAt=one('SELECT started_at FROM rounds WHERE day=? AND id=? AND round_idx=?',n,id,roundIdx).started_at
@@ -312,7 +528,7 @@ const server=http.createServer(async(req,res)=>{
      distance:0,tier:TIERS.dry,timedOut:true
     })
    }
-   const r=ranking(n,id)
+   const r=ranking(n,guestId,null,authUser)
    const seeds=promptSeeds(answerList),sumSeeds=seeds.reduce((s,w)=>s+w,0)
    const realCount=(r.counts[roundIdx]?.[answerIdx]||0)+1
    const seedWeight=seeds[answerIdx]||0
@@ -337,12 +553,18 @@ const server=http.createServer(async(req,res)=>{
    const rows=all('SELECT round_idx,answer_idx,answered_at FROM rounds WHERE day=? AND id=? ORDER BY round_idx ASC',n,id)
    if(rows.length!==5||rows.some((r,idx)=>r.round_idx!==idx||r.answered_at===null))fail('Complete all five rounds first')
    const answers=rows.map(r=>r.answer_idx)
-   run('INSERT OR IGNORE INTO plays(day,id,name,answers) VALUES(?,?,?,?)',n,id,cleanName(b.name),JSON.stringify(answers))
+   run('INSERT OR IGNORE INTO plays(day,id,name,answers,user_id) VALUES(?,?,?,?,?)',n,guestId,cleanName(b.name),JSON.stringify(answers),authUser?authUser.id:null)
    const labels=pick(n).map(([,a])=>a.split(',').map(x=>parseAnswerGroup(x).canonical))
-   return send({...ranking(n,id),labels})
+   return send({...ranking(n,guestId,null,authUser),labels,stats:computeStats(now,guestId,authUser)})
   }
   if(route==='/rename'){
-   run('UPDATE plays SET name=? WHERE id=? AND hidden=0',cleanName(b.name),id)
+   const nextName=cleanName(b.name)
+   if(authUser){
+    run('UPDATE plays SET name=? WHERE user_id=? AND hidden=0',nextName,authUser.id)
+    run('UPDATE users SET display_name=? WHERE id=?',nextName,authUser.id)
+   }else{
+    run('UPDATE plays SET name=? WHERE id=? AND user_id IS NULL AND hidden=0',nextName,guestId)
+   }
    return send({ok:true})
   }
 
@@ -356,7 +578,7 @@ const server=http.createServer(async(req,res)=>{
     players:all('SELECT play_id AS num,day,name,hidden FROM plays WHERE day>=? ORDER BY day DESC',now-6),
     starts:all('SELECT day,count(*) AS count FROM starts WHERE day>=? GROUP BY day',now-6),
     unmatched:all('SELECT day,prompt_idx,norm_guess,raw_sample AS guess,count FROM unmatched_guesses WHERE day>=? ORDER BY count DESC LIMIT 30',now-6),
-    bank:Q,counts:ranking(now-1,id).counts,previous:pick(now-1)
+    bank:Q,bankItems:BANK_ITEMS.map(x=>({id:x.id,category:x.category,prompt:x.prompt,answers:x.answers.join(',')})),counts:ranking(now-1,id).counts,previous:pick(now-1)
    })
   }
   if(route==='/review'){
@@ -418,4 +640,4 @@ process.on('SIGTERM',shutdown)
 if(require.main===module){
  server.listen(port,preview?'127.0.0.1':'0.0.0.0')
 }
-module.exports={server,db,today,progress}
+module.exports={server,db,today,pick,progress,computeStats}

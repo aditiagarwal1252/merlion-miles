@@ -1,17 +1,13 @@
+const fs=require('node:fs'),path=require('node:path')
+
 const ROUND_SECONDS=[30,25,20,15,10]
 
-const SEED_WEIGHTS={L1:24,L2:8,L3:2,L4:1,L5:0}
+const SEED_WEIGHTS={L1:70,L2:16,L3:5,L4:1,L5:0}
 
-const Q=[
-['Name an NTU hall','Hall 1|1|Hall One#L1,Hall 2|2|Hall Two#L2,Hall 3|3|Hall Three#L2,Hall 16|16|Hall Sixteen|Hall XVI#L2,Hall 6|6|Hall Six|Hall VI#L2,Tamarind Hall|Tamarind|Tam#L2,Banyan Hall|Banyan#L3,Binjai Hall|Binjai#L3,Tanjong Hall|Tanjong#L3,Pioneer Hall|Pioneer|Pio#L3,Crescent Hall|Crescent|Cres#L3,Hall 4|4|Hall Four#L3,Hall 5|5|Hall Five#L3,Hall 7|7|Hall Seven#L3,Saraca Hall|Saraca#L4,Meranti Hall|Meranti#L4,Hall 8|8|Hall Eight#L4,Hall 9|9|Hall Nine#L4,Hall 10|10|Hall Ten#L4,Hall 11|11|Hall Eleven#L4,Hall 12|12|Hall Twelve#L5,Hall 13|13|Hall Thirteen#L5,Hall 14|14|Hall Fourteen#L5,Hall 15|15|Hall Fifteen#L5'],
-['Name an NTU library','Lee Wee Nam Library|Lee Wee Nam|LWN|LWNL#L1,Business Library|Business|Biz|Biz Lib|NBS Library#L2,Humanities and Social Sciences Library|Humanities and Social Sciences|HSS|HSSL#L2,Art Design and Media Library|Art Design and Media|ADM|ADM Library#L3,Wang Gungwu Library|Wang Gungwu|WGW#L4,Communication and Information Library|Communication and Information|Communications and Information|CMIL|WKWSCI Library#L5'],
-['Name an NTU landmark or building','The Hive|Hive|Learning Hub South|LHS|Dim Sum#L1,North Spine|NS#L2,South Spine|SS#L2,Gaia|ABS|NBS Building#L3,The Arc|Arc|Learning Hub North|LHN#L3,Yunnan Garden|Yunnan#L3,School of Art Design and Media|ADM|ADM Building#L4,Chinese Heritage Centre|CHC#L4,Nanyang Auditorium|Nanyang Aud|Aud#L4,The Wave|Wave|Sports Hall#L5,The Quad|Quad#L5'],
-['Name an engineering discipline at NTU','Computer|Computer Engineering|Computer Science|CS|CSC|CE|SCSE|CCDS#L1,Electrical and Electronic|EEE|Electrical|Electronic#L2,Mechanical|Mechanical Engineering|Mech|ME|MAE#L2,Civil|Civil Engineering|CEE#L3,Aerospace|Aerospace Engineering|Aero#L3,Chemical|Chemical Engineering|Chem|Chem Eng|CCEB#L4,Materials|Materials Science|Materials Engineering|MSE|MatSci#L4,Bioengineering|Bio|BIE#L5,Environmental|Environmental Engineering|Env|ENE#L5'],
-['Name an NTU school by acronym','EEE|Electrical and Electronic Engineering#L1,CCDS|SCSE|College of Computing and Data Science#L2,NBS|Nanyang Business School#L2,MAE|Mechanical and Aerospace Engineering#L2,ADM|Art Design and Media#L3,SSS|School of Social Sciences#L3,SOH|School of Humanities#L3,SBS|School of Biological Sciences#L4,SPMS|School of Physical and Mathematical Sciences#L4,CEE|Civil and Environmental Engineering#L4,MSE|Materials Science and Engineering#L4,WKWSCI|WKW|Wee Kim Wee#L4,CCEB|SCBE|Chemistry Chemical Engineering and Biotechnology#L5,ASE|Asian School of the Environment#L5,LKCMedicine|LKC|Lee Kong Chian#L5,RSIS|S Rajaratnam#L5'],
-['Name a station on the East West Line from Jurong East westwards, including Jurong East','Jurong East|JE|EW24#L1,Boon Lay|BL|EW27#L2,Pioneer|Pio|EW28#L2,Lakeside|LS|EW26#L3,Chinese Garden|CG|EW25#L3,Joo Koon|JK|EW29#L4,Gul Circle|Gul|EW30#L4,Tuas Crescent|EW31#L5,Tuas West Road|EW32#L5,Tuas Link|EW33#L5'],
-['Name a direction in a campus location name','North|North Spine|North Hill#L1,South|South Spine#L2,West#L3,East#L5']]
+const BANK_ITEMS=JSON.parse(fs.readFileSync(path.join(__dirname,'data','question_bank.json'),'utf8'))
+const Q=BANK_ITEMS.map(item=>[item.prompt,item.answers.join(',')])
 
-const norm=s=>s.toLowerCase().replace(/[^a-z0-9]/g,'').replace(/^hall|hall$|library$|engineering$|mrt$/g,'')
+const norm=s=>s.toLowerCase().replace(/\bcentres?\b/g,'center').replace(/\bgardens\b/g,'garden').replace(/^\s*the\s+(?=\S)/,'').replace(/[^a-z0-9]/g,'').replace(/^hall|hall$|library$|engineering$|mrt$|station$/g,'')
 
 function parseAnswerGroup(rawGroup){
  const m=String(rawGroup).trim().match(/^(.*?)#(L[1-5]|\d+)$/i)
@@ -52,14 +48,15 @@ function matchAnswer(guess,groups){
  // Step 1: exact normalized match
  const exact=groups.findIndex(g=>g.aliases.some(y=>norm(y)===v))
  if(exact>=0)return exact
- // Step 2: safe Levenshtein fallback for length >= 5 only
- if(v.length<5)return -1
- let bestIdx=-1,bestDist=3
+ // Step 2: generous Levenshtein fallback (skip 1-3 letter acronyms)
+ if(v.length<4)return -1
+ let bestIdx=-1,bestDist=4
  for(let i=0;i<groups.length;i++){
   for(const y of groups[i].aliases){
    const ny=norm(y)
-   if(ny.length<5)continue
-   const maxDist=ny.length<=7?1:2
+   if(ny.length<4)continue
+   if((v.length===4||ny.length===4)&&v[0]!==ny[0])continue
+   const maxDist=ny.length<=6?1:ny.length<=10?2:3
    const d=levenshtein(v,ny,maxDist)
    if(d<=maxDist&&d<bestDist){bestDist=d;bestIdx=i}
   }
@@ -87,4 +84,4 @@ function scoreTier(count,total,matched,realCount=count,seedWeight=0){
  return TIERS.classic
 }
 
-module.exports={Q,ROUND_SECONDS,SEED_WEIGHTS,norm,parseAnswerGroup,promptSeeds,levenshtein,matchAnswer,TIERS,scoreTier}
+module.exports={Q,BANK_ITEMS,ROUND_SECONDS,SEED_WEIGHTS,norm,parseAnswerGroup,promptSeeds,levenshtein,matchAnswer,TIERS,scoreTier}

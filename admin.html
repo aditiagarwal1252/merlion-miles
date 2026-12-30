@@ -49,8 +49,32 @@ function edit(){
  let list=''
  for(let k=Math.max(data.now+1,n-3),end=k+10;k<end&&k<=data.now+365;k++){
  let v=field(k);list+='<button class="'+(k===n?'on ':'')+(v?.status==='Scheduled'?'ready':'')+'" onclick="go(0,'+k+')">'+date(k).slice(5)+' <span>'+(v?v.status+' '+JSON.parse(v.items).filter(([q,a])=>q&&a).length+'/5':'Backup')+'</span></button>'}
- out.innerHTML='<aside><h2>Upcoming</h2><label>Jump to date<input type=date min="'+date(data.now+1)+'" max="'+date(data.now+365)+'" value="'+date(n)+'" onchange="if(this.value&&this.validity.valid)go(0,this.valueAsNumber/864e5)"></label>'+list+'<small>Singapore time · Backup questions run automatically on unscheduled days.</small></aside><section><h2>'+date(n)+' · '+(f?f.status:'New field')+'</h2><strong>'+(f?'Last saved by '+esc(f.author):'Five prompts · 25 seconds each')+'</strong><p>One answer per line. Separate alternate spellings with a vertical bar, like <b>The Hive | Hive#L1</b> (optional baseline tier <b>#L1</b>–<b>#L5</b>). Include at least two answers per prompt.</p><button onclick="fillBank()">Fill empty slots from backup bank</button>'+items.map(([q,a],i)=>'<article><h3>Question 0'+(i+1)+'</h3><label>Prompt<input class=prompt maxlength=200 value="'+esc(q)+'"></label><label>Accepted answers and aliases<textarea rows=4>'+esc(a.split(',').join('\n'))+'</textarea></label></article>').join('')+'<footer><button onclick="saveField(false)">'+(f?.status==='Scheduled'?'Unschedule to draft':'Save draft')+'</button><button class=go onclick="saveField(true)">Schedule for midnight</button></footer></section>'
+ out.innerHTML='<aside><h2>Upcoming</h2><label>Jump to date<input type=date min="'+date(data.now+1)+'" max="'+date(data.now+365)+'" value="'+date(n)+'" onchange="if(this.value&&this.validity.valid)go(0,this.valueAsNumber/864e5)"></label>'+list+'<small>Singapore time · Backup questions run automatically on unscheduled days.</small></aside><section><h2>'+date(n)+' · '+(f?f.status:'New field')+'</h2><strong>'+(f?'Last saved by '+esc(f.author):'Five prompts · 30s → 10s')+'</strong><p>One answer per line. Separate alternate spellings with a vertical bar, like <b>The Hive | Hive#L1</b> (optional baseline tier <b>#L1</b>–<b>#L5</b>). Include at least two answers per prompt.</p><div class=bar style="justify-content:start"><button onclick="fillBank()">Fill empty slots from backup bank</button> <button onclick="toggleBankPicker()">Browse question bank ('+(data.bankItems?.length||data.bank.length)+')</button></div><div id=bankPicker hidden style="margin:12px 0;padding:12px;border:2px dashed #b59476;border-radius:8px;background:#fffefa"></div>'+items.map(([q,a],i)=>'<article><h3>Question 0'+(i+1)+'</h3><label>Prompt<input class=prompt maxlength=200 value="'+esc(q)+'"></label><label>Accepted answers and aliases<textarea rows=4>'+esc(a.split(',').join('\n'))+'</textarea></label></article>').join('')+'<footer><button onclick="saveField(false)">'+(f?.status==='Scheduled'?'Unschedule to draft':'Save draft')+'</button><button class=go onclick="saveField(true)">Schedule for midnight</button></footer></section>'
  $('section').oninput=()=>dirty=true
+}
+function toggleBankPicker(){
+ const el=$('#bankPicker');if(!el)return
+ el.hidden=!el.hidden
+ if(!el.hidden&&!el.innerHTML)renderBankPicker()
+}
+function renderBankPicker(){
+ const el=$('#bankPicker'),items=data.bankItems||data.bank.map(([q,a],idx)=>({id:'b'+idx,category:'All',prompt:q,answers:a}))
+ const cats=[...new Set(items.map(x=>x.category))]
+ el.innerHTML='<div class=bar><input id=bankSearch placeholder="Search prompts or answers…" style="flex:2;min-width:180px"><select id=bankCat style="flex:1;min-width:160px"><option value="">All categories ('+items.length+')</option>'+cats.map(c=>'<option value="'+esc(c)+'">'+esc(c)+'</option>').join('')+'</select></div><div id=bankResults style="max-height:260px;overflow:auto;margin-top:8px"></div>'
+ const draw=()=>{
+  const q=($('#bankSearch')?.value||'').trim().toLowerCase(),cat=$('#bankCat')?.value||''
+  const hits=items.filter(x=>(!cat||x.category===cat)&&(!q||x.prompt.toLowerCase().includes(q)||x.answers.toLowerCase().includes(q)))
+  $('#bankResults').innerHTML=hits.slice(0,50).map(x=>'<article class=bar style="padding:8px 0"><div><small>'+esc(x.category)+'</small><br><b>'+esc(x.prompt)+'</b> <small>('+x.answers.split(',').length+' answers)</small></div><button onclick="loadBankItem(\''+esc(x.id)+'\')">Load into next empty slot</button></article>').join('')||'<p>No matching prompts.</p>'
+ }
+ $('#bankSearch').oninput=draw;$('#bankCat').onchange=draw;draw()
+}
+function loadBankItem(id){
+ const items=data.bankItems||[],item=items.find(x=>x.id===id);if(!item)return
+ const qs=[...document.querySelectorAll('.prompt')],ts=[...document.querySelectorAll('textarea')]
+ const idx=qs.findIndex((el,i)=>!el.value&&!ts[i].value)
+ if(idx<0)return $('#msg').textContent='All slots are filled. Clear one first.'
+ qs[idx].value=item.prompt;ts[idx].value=item.answers.split(',').join('\n');dirty=true
+ $('#msg').textContent='Loaded into Question 0'+(idx+1)+'.'
 }
 function fillBank(){
  let qs=[...document.querySelectorAll('.prompt')],used=qs.map(x=>x.value),bank=data.bank.filter(([q])=>!used.includes(q))

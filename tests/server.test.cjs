@@ -3,19 +3,23 @@ const assert=require('node:assert/strict')
 const fs=require('node:fs')
 const os=require('node:os')
 const path=require('node:path')
-const {Q,norm,parseAnswerGroup,matchAnswer,scoreTier,ROUND_SECONDS}=require('../bank.cjs')
+const crypto=require('node:crypto')
+const {Q,BANK_ITEMS,norm,parseAnswerGroup,matchAnswer,scoreTier,promptSeeds,ROUND_SECONDS}=require('../bank.cjs')
 
 const tmpDir=fs.mkdtempSync(path.join(os.tmpdir(),'merlion-miles-test-'))
 const dbPath=path.join(tmpDir,'test.sqlite')
 const OWNER_KEY='owner-secret-key-at-least-24-chars-long'
 const EDITOR_KEY='editor-secret-key-at-least-24-chars-long'
+const TG_BOT_TOKEN='123456:TEST_TELEGRAM_BOT_TOKEN'
 
 process.env.DB_PATH=dbPath
 process.env.PORT='0'
 process.env.OWNER_KEY=OWNER_KEY
 process.env.EDITOR_KEY=EDITOR_KEY
+process.env.TELEGRAM_BOT_TOKEN=TG_BOT_TOKEN
+process.env.TELEGRAM_BOT_USERNAME='MerlionTestBot'
 
-const {server,db,today}=require('../server.cjs')
+const {server,db,today,pick}=require('../server.cjs')
 let baseUrl=''
 
 async function req(route,opts={}){
@@ -58,7 +62,7 @@ describe('bank.cjs helpers',()=>{
  })
 
  it('matchAnswer() accepts NTU shorthand and safe Levenshtein typos without fuzzy-matching short acronyms',()=>{
-  const engGroups=Q[3][1].split(',').map(parseAnswerGroup)
+  const engGroups=BANK_ITEMS.find(x=>x.id==='ntu-acad-01').answers.map(parseAnswerGroup)
   assert.equal(engGroups[matchAnswer('Mech',engGroups)].canonical,'Mechanical')
   assert.equal(engGroups[matchAnswer('MAE',engGroups)].canonical,'Mechanical')
   assert.equal(engGroups[matchAnswer('CS',engGroups)].canonical,'Computer')
@@ -66,11 +70,11 @@ describe('bank.cjs helpers',()=>{
   // Typo of length 8+ (distance <= 2)
   assert.equal(engGroups[matchAnswer('Mechanicl',engGroups)].canonical,'Mechanical')
   assert.equal(engGroups[matchAnswer('Environmntal',engGroups)].canonical,'Environmental')
-  // Short 3-4 letter typo must NOT fuzzy-match
+  // Short 3-letter typo must NOT fuzzy-match; 4-letter same-initial & longer typos DO match
   assert.equal(matchAnswer('eex',engGroups),-1)
-  assert.equal(matchAnswer('mexh',engGroups),-1)
+  assert.equal(engGroups[matchAnswer('mexh',engGroups)].canonical,'Mechanical')
 
-  const landmarkGroups=Q[2][1].split(',').map(parseAnswerGroup)
+  const landmarkGroups=BANK_ITEMS.find(x=>x.id==='ntu-bldg-01').answers.map(parseAnswerGroup)
   assert.equal(landmarkGroups[matchAnswer('LHS',landmarkGroups)].canonical,'The Hive')
   assert.equal(landmarkGroups[matchAnswer('NS',landmarkGroups)].canonical,'North Spine')
   // Canonical never includes | or #L tags
@@ -157,7 +161,7 @@ describe('server.cjs API & persistence',()=>{
   for(let r=0;r<5;r++){
    const st=await req('/round/start',{headers:{Cookie:playerCookie},body:JSON.stringify({day:now,roundIdx:r})})
    assert.equal(st.res.status,200)
-   const validGuess=parseAnswerGroup(Q[(now+r)%Q.length][1].split(',')[0]).canonical
+   const validGuess=parseAnswerGroup(pick(now)[r][1].split(',')[0]).canonical
    const ans=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day:now,roundIdx:r,value:validGuess})})
    assert.equal(ans.res.status,200)
    assert.equal(ans.json.matched,true)
@@ -244,7 +248,7 @@ describe('server.cjs API & persistence',()=>{
   assert.equal(miss1.json.matched,false)
   assert.equal(miss1.json.timedOut,false)
   // Round 1 must still be open for a valid retry
-  const validGuess1=parseAnswerGroup(Q[(day+1)%Q.length][1].split(',')[0]).canonical
+  const validGuess1=parseAnswerGroup(pick(day)[1][1].split(',')[0]).canonical
   const hit1=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:1,value:validGuess1})})
   assert.equal(hit1.res.status,200)
   assert.equal(hit1.json.matched,true)
@@ -323,7 +327,7 @@ describe('server.cjs API & persistence',()=>{
 
   const parsed=parseAnswerGroup('The Hive|Hive#L1')
   assert.equal(parsed.canonical,'The Hive')
-  assert.equal(parsed.seed,24)
+  assert.equal(parsed.seed,70)
 
   const game=await req('/game',{body:'{}'})
   const pCookie=game.cookies.find(c=>c.startsWith('player=')).split(';')[0]
@@ -359,6 +363,164 @@ describe('Singapore daily and weekly stats',()=>{
   const after=progress(monday+1,'test-streak')
   assert.equal(after.streak,4);assert.equal(after.weekly[0].days,2)
   assert.equal(after.weekly[0].you,true);assert.equal(after.average,0)
+ })
+
+ it('Telegram Login verifies HMAC, rejects tampered/expired payloads, merges guest plays without duplicates, and supports /auth/me + logout',async()=>{
+  const gInit=await req('/game',{body:'{}'})
+  const guestCookie=gInit.cookies.find(c=>c.startsWith('player=')).split(';')[0]
+  assert.equal(gInit.json.providers.google,true)
+  assert.equal(gInit.json.providers.telegram,true)
+  assert.equal(gInit.json.providers.telegramBotUsername,'MerlionTestBot')
+  const day=today()-4
+  for(let r=0;r<5;r++){
+   await req('/round/start',{headers:{Cookie:guestCookie},body:JSON.stringify({day,roundIdx:r})})
+   const valid=parseAnswerGroup(pick(day)[r][1].split(',')[0]).canonical
+   await req('/round/answer',{headers:{Cookie:guestCookie},body:JSON.stringify({day,roundIdx:r,value:valid})})
+  }
+  const sub=await req('/submit',{headers:{Cookie:guestCookie},body:JSON.stringify({day,name:'Guest Lion'})})
+  assert.equal(sub.res.status,200)
+
+  const authDate=Math.floor(Date.now()/1000)
+  const signTg=obj=>{
+   const checkStr=Object.keys(obj).sort().map(k=>k+'='+obj[k]).join('\n')
+   const secret=crypto.createHash('sha256').update(TG_BOT_TOKEN).digest()
+   return crypto.createHmac('sha256',secret).update(checkStr).digest('hex')
+  }
+
+  // Tampered field fails
+  const basePayload={auth_date:authDate,first_name:'Merlion',id:998877,username:'merlion_ntu'}
+  const validHash=signTg(basePayload)
+  const tampered=await req('/auth/telegram',{
+   headers:{Cookie:guestCookie},
+   body:JSON.stringify({...basePayload,first_name:'Tampered',hash:validHash})
+  })
+  assert.equal(tampered.res.status,401)
+
+  // Expired auth_date fails
+  const oldPayload={...basePayload,auth_date:authDate-90000}
+  const expired=await req('/auth/telegram',{
+   headers:{Cookie:guestCookie},
+   body:JSON.stringify({...oldPayload,hash:signTg(oldPayload)})
+  })
+  assert.equal(expired.res.status,401)
+
+  // Valid login merges guest play
+  const okTg=await req('/auth/telegram',{
+   headers:{Cookie:guestCookie},
+   body:JSON.stringify({...basePayload,hash:validHash})
+  })
+  assert.equal(okTg.res.status,200)
+  assert.equal(okTg.json.ok,true)
+  assert.equal(okTg.json.user.name,'Merlion')
+  assert.deepEqual(okTg.json.user.providers,['telegram'])
+  const userCookie=okTg.cookies.find(c=>c.startsWith('user_session=')).split(';')[0]
+  assert.ok(userCookie)
+
+  // GET /auth/me & POST /auth/me return synced user and stats on fresh device
+  const meGet=await req('/auth/me',{method:'GET',headers:{Cookie:userCookie}})
+  assert.equal(meGet.res.status,200)
+  assert.equal(meGet.json.user.id,okTg.json.user.id)
+  assert.equal(meGet.json.stats.totalPlayed,1)
+  assert.ok(meGet.json.stats.playedDays[day])
+
+  // Guest-to-user merge with a duplicate day from another guest keeps only 1 row for the user
+  const g2=await req('/game',{body:'{}'})
+  const guest2=g2.cookies.find(c=>c.startsWith('player=')).split(';')[0]
+  for(let r=0;r<5;r++){
+   await req('/round/start',{headers:{Cookie:guest2},body:JSON.stringify({day,roundIdx:r})})
+   const valid=parseAnswerGroup(pick(day)[r][1].split(',')[0]).canonical
+   await req('/round/answer',{headers:{Cookie:guest2},body:JSON.stringify({day,roundIdx:r,value:valid})})
+  }
+  await req('/submit',{headers:{Cookie:guest2},body:JSON.stringify({day,name:'Guest2'})})
+  const reLogin=await req('/auth/telegram',{headers:{Cookie:guest2},body:JSON.stringify({...basePayload,hash:validHash})})
+  assert.equal(reLogin.res.status,200)
+  const userDayRows=db.prepare('SELECT count(*) AS c FROM plays WHERE user_id=? AND day=?').get(okTg.json.user.id,day)
+  assert.equal(userDayRows.c,1)
+
+  // Second user logging in from the same guest browser must NOT inherit stale answered rounds
+  const payload2={auth_date:authDate,first_name:'Merlion2',id:998878,username:'merlion_ntu2'}
+  const login2=await req('/auth/telegram',{headers:{Cookie:guestCookie},body:JSON.stringify({...payload2,hash:signTg(payload2)})})
+  assert.equal(login2.res.status,200)
+  const user2Cookie=login2.cookies.find(c=>c.startsWith('user_session=')).split(';')[0]
+  const st2=await req('/round/start',{headers:{Cookie:user2Cookie},body:JSON.stringify({day,roundIdx:1})})
+  assert.equal(st2.res.status,200)
+  const valid2=parseAnswerGroup(pick(day)[1][1].split(',')[0]).canonical
+  const ans2=await req('/round/answer',{headers:{Cookie:user2Cookie},body:JSON.stringify({day,roundIdx:1,value:valid2})})
+  assert.equal(ans2.res.status,200)
+  assert.equal(ans2.json.matched,true)
+
+  // Logout clears session
+  const lo=await req('/auth/logout',{headers:{Cookie:userCookie},body:'{}'})
+  assert.equal(lo.res.status,200)
+  const afterLo=await req('/auth/me',{method:'GET',headers:{Cookie:userCookie}})
+  assert.equal(afterLo.json.user,null)
+ })
+
+ it('computeStats() calculates streaks for played today, yesterday only, and missed yesterday',()=>{
+  const {computeStats}=require('../server.cjs')
+  const base=21100
+  const guest='streak-guest-id'
+  const insert=(d)=>db.prepare('INSERT INTO plays(day,id,name,answers) VALUES(?,?,?,?)').run(d,guest,'S','[-1,-1,-1,-1,-1]')
+  insert(base-2);insert(base-1)
+  // Played yesterday only -> currentStreak = 2
+  assert.equal(computeStats(base,guest,null).currentStreak,2)
+  // Missed yesterday (querying at base+1) -> currentStreak = 0, longestStreak = 2
+  const missed=computeStats(base+1,guest,null)
+  assert.equal(missed.currentStreak,0)
+  assert.equal(missed.longestStreak,2)
+  // Played today -> currentStreak = 3
+  insert(base)
+  assert.equal(computeStats(base,guest,null).currentStreak,3)
+ })
+
+ it('pick(day) returns 5 distinct categories per day and no repeats over 14 consecutive days',()=>{
+  const catByPrompt=new Map(BANK_ITEMS.map(item=>[item.prompt,item.category]))
+  const startDay=today()+50 // clean unscheduled range
+  const recentWindow=[]
+  for(let offset=0;offset<14;offset++){
+   const d=startDay+offset
+   const items=pick(d)
+   assert.equal(items.length,5)
+   const cats=items.map(([q])=>catByPrompt.get(q))
+   assert.equal(new Set(cats).size,5,`Expected 5 distinct categories on day ${d}`)
+   for(const [q] of items){
+    for(const prevSet of recentWindow.slice(-7)){
+     assert.ok(!prevSet.has(q),`Prompt "${q}" repeated within rolling 7-day window`)
+    }
+   }
+   recentWindow.push(new Set(items.map(([q])=>q)))
+  }
+ })
+
+ it('spot-checks 10+ NTU shorthand answers across curated prompts and confirms #L1 scores 10 m on cold start',()=>{
+  const checks=[
+   ['ntu-hall-01','1','Hall 1',10],
+   ['ntu-hall-02','tam','Tamarind Hall',10],
+   ['ntu-food-01','can 2','Canteen 2',10],
+   ['ntu-food-01','koufu','North Spine Food Court',10],
+   ['ntu-bldg-01','lhs','The Hive',10],
+   ['ntu-bldg-01','ns','North Spine',null],
+   ['ntu-bldg-02','lwn','Lee Wee Nam Library',10],
+   ['ntu-acad-01','mech','Mechanical',null],
+   ['ntu-acad-01','cs','Computer',10],
+   ['ntu-acad-02','eee','EEE',10],
+   ['ntu-acad-02','nbs','NBS',null],
+   ['ntu-west-01','je','Jurong East',10],
+   ['ntu-west-02','jp','Jurong Point',10]
+  ]
+  for(const [id,shorthand,expectedCanonical,expectedColdScore] of checks){
+   const item=BANK_ITEMS.find(x=>x.id===id)
+   assert.ok(item,`Missing prompt ${id}`)
+   const answerList=item.answers.join(',')
+   const groups=item.answers.map(parseAnswerGroup)
+   const idx=matchAnswer(shorthand,groups)
+   assert.ok(idx>=0,`Expected "${shorthand}" to match in ${id}`)
+   assert.equal(groups[idx].canonical,expectedCanonical)
+   const seeds=promptSeeds(answerList),sumSeeds=seeds.reduce((s,w)=>s+w,0)
+   const tier=scoreTier(1+seeds[idx],1+sumSeeds,true,1,seeds[idx])
+   if(expectedColdScore!==null)assert.equal(tier.distance,expectedColdScore,`Cold-start score mismatch for "${shorthand}" in ${id}`)
+   else assert.ok(tier.distance>=30&&tier.distance<=60,`Expected mid-tier score for "${shorthand}", got ${tier.distance}`)
+  }
  })
 })
 

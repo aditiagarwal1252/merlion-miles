@@ -39,6 +39,8 @@ body:has(nav[style*="none"]) aside,body:not(:has(nav[style*="none"])) #quick{dis
 .missMsg{color:#b1192e;font-size:13px;min-height:18px;margin:4px 0 0}
 input.shake{border-color:#d8273c;animation:mmShake .28s ease}
 @keyframes mmShake{0%,100%{transform:translateX(0)}25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+.tapPlay{font:900 15px 'Courier New',monospace;color:#b1192e;margin:10px 0 6px;letter-spacing:.03em;animation:mmPulse 1.6s ease-in-out infinite}
+@keyframes mmPulse{0%,100%{opacity:1}50%{opacity:.55}}
 .tierBadge{display:inline-block;padding:4px 10px;border:2px solid #242340;border-radius:7px;font:900 13px monospace;margin:4px 0 6px;box-shadow:0 2px #242340}
 @media(min-width:1150px){h1 svg{width:min(53vw,780px)}}
 @media(max-width:1149px),(max-height:620px){aside{display:none}}
@@ -468,17 +470,18 @@ let mode=location.hash==='#rain'?'Rain':localStorage.sky||'Auto'
 applyMode();setInterval(()=>{if(mode==='Auto')updateSky()},300000)
 onresize=()=>{scene();frame(0)};requestAnimationFrame(loop)
 const ROUND_SECONDS=[30,25,20,15,10]
-const day=()=>Math.floor((Date.now()+28800000)/86400000),date=d=>new Date(d*86400000).toISOString().slice(0,10),get=d=>{try{let r=JSON.parse(localStorage['field-v2-'+d]||'null'),me=scores(d).find(v=>v.you);if(!me)return null;return {total:me.score,historyList:me.points.map((p,k)=>(r?.historyList[k]?.split(' · ')[0]||'Round '+(k+1))+' · '+p+' m')}}catch{return null}}
+const day=()=>Math.floor((Date.now()+28800000)/86400000),date=d=>new Date(d*86400000).toISOString().slice(0,10),get=d=>{try{let r=JSON.parse(localStorage['field-v2-'+d]||'null'),me=scores(d).find(v=>v.you);if(me)return {total:me.score,historyList:me.points.map((p,k)=>(r?.historyList[k]?.split(' · ')[0]||'Round '+(k+1))+' · '+p+' m')};const pd=serverStats?.playedDays?.[d];if(pd)return {total:pd.score,historyList:['Synced score · '+pd.score+' m']};return null}catch{return null}}
 let d,i,total,timer,historyList,deadline,checking=false
-let fields={},connected=false
+let fields={},connected=false,providersCfg={},currentUser=null,serverStats=null
 async function post(route,body={}){
  const r=await fetch('/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
- if(!r.ok)throw Error('Connection failed')
- return r.json()
+ const v=await r.json().catch(()=>({}))
+ if(!r.ok)throw Error(v.error||'Connection failed')
+ return v
 }
 async function sync(){
  let data=await post('game')
- fields=data.fields;connected=true;await summary().catch(()=>{})
+ fields=data.fields;providersCfg=data.providers||{};currentUser=data.user||null;serverStats=data.stats||null;connected=true;await summary().catch(()=>{})
 }
 const questions=n=>fields[n]?.prompts||[]
 const scores=n=>fields[n]?.scores||[]
@@ -500,7 +503,7 @@ async function stats(){
   const item=p.recent.find(v=>v.day===k)
   strip+='<div class="'+(item?.onTime?'won':item?'archive':'')+'">'+['Su','Mo','Tu','We','Th','Fr','Sa'][(k+4)%7]+'<b>'+ (item?item.score:'–')+'</b></div>'
  }
- $('#statsPanel').innerHTML=metrics()+'<h3>Last 7 days · metres</h3><div class=strip>'+strip+'</div><p>'+(p.recent.some(h=>h.day===p.now&&h.onTime)?'Today’s field is complete!':p.streak?'Finish today to keep your streak.':'Finish today’s field to start a streak.')+'</p><small>Green days count toward streaks. Gold marks past fields, which count toward lifetime stats only. Practice is excluded. Stats follow this browser’s player cookie.</small><p><button class=chip onclick="weekly()">Weekly leaderboard →</button></p>'
+ $('#statsPanel').innerHTML=metrics()+'<h3>Last 7 days · metres</h3><div class=strip>'+strip+'</div><p>'+(p.recent.some(h=>h.day===p.now&&h.onTime)?'Today’s field is complete!':p.streak?'Finish today to keep your streak.':'Finish today’s field to start a streak.')+'</p><small>Green days count toward streaks. Gold marks past fields, which count toward lifetime stats only. Practice is excluded. '+(currentUser?'Synced to '+clean(currentUser.name)+'.':'Stats follow this browser’s player cookie.')+'</small><p><button class=chip onclick="weekly()">Weekly leaderboard →</button> <button class=chip onclick="settings()">Account & sync</button></p>'
  }catch{if($('#statsPanel'))$('#statsPanel').textContent='Stats unavailable. Please try again.'}
 }
 function tabs(week){return '<p><button class=chip aria-pressed="'+!week+'" onclick="board()">Daily</button> <button class=chip aria-pressed="'+week+'" onclick="weekly()">Weekly</button></p>'}
@@ -564,7 +567,7 @@ function card(story=false){
  })
 }
 
-function home(){cam.mode='home';topFive();soundLabels();clearInterval(timer);document.body.className='';$('nav').hidden=false;$('nav').style.display='';let r=get(day());main.innerHTML='<button class="primary launch" onclick="play(day())">'+(r?'Results':'Begin →')+'</button><h2>Field #'+(day()%365+1)+'</h2><small>5 prompts · 30s → 10s</small><p><button class=statsBtn onclick="stats()">'+streakLabel()+'</button> <small>'+scores(day()).length+' finished</small></p><div class=center>'+(scores(day()).length?clean(scores(day())[0].name)+' leads with '+scores(day())[0].score+' m':'Be the first to finish!')+' <button class=link onclick="board()">Full board →</button><hr><button class=link onclick="yesterday()">What everyone said yesterday</button><br><button class=link onclick="suggest()">Got a question idea? Suggest one</button></div>'}
+function home(){cam.mode='home';topFive();soundLabels();clearInterval(timer);document.body.className='';$('nav').hidden=false;$('nav').style.display='';let r=get(day());const st=serverStats?.currentStreak??personal?.streak??0;main.innerHTML='<h2>Field #'+(day()%365+1)+'</h2><small>5 prompts · 30s → 10s</small>'+(st>=1?'<div><small>🔥 '+st+'-day streak</small></div>':'')+'<p><button class=statsBtn onclick="stats()">'+streakLabel()+'</button> <small>'+scores(day()).length+' finished</small></p><div class=center>'+(scores(day()).length?clean(scores(day())[0].name)+' leads with '+scores(day())[0].score+' m':'Be the first to finish!')+' <button class=link onclick="board()">Full board →</button><div class=tapPlay>[ '+(r?'Click anywhere for results':'Click anywhere to play')+' ]</div><hr><button class=link onclick="yesterday()">What everyone said yesterday</button><br><button class=link onclick="suggest()">Got a question idea? Suggest one</button></div>'}
 function rules(){show('<h2>How to play</h2><small>Rounds start at 30 s and get 5 s shorter each round (30, 25, 20, 15, 10 s). Five ticks warn you when time is running out.</small><p>Give one valid answer before time runs out. Unrecognised answers can be retried without resetting the clock.</p><article>Campus Classic · 10 m<br>Spine Regular · 30 m<br>Hall Insider · 60 m<br>Hive Hidden Gem · 85 m<br>One in a Merlion · 100 m</article><p>Five rounds, up to 500 m. New game at midnight Singapore time.</p><small>Each answer starts with a popularity weight. Your answer’s share includes those weights and real guesses. At most 2% earns 100 m, then 5% earns 85 m, 15% earns 60 m and 30% earns 30 m. Higher shares earn 10 m. A unique unweighted answer earns 100 m. Scores can change as people play.</small><p><button class=chip onclick="guide()">Replay tour</button></p>')}
 let audioCtx,enabled=localStorage.sound!=='off',practice=false
 function tone(f,duration=.07,delay=0,type='triangle'){
@@ -578,6 +581,11 @@ function tone(f,duration=.07,delay=0,type='triangle'){
  }catch{}
 }
 document.addEventListener('click',e=>{if(e.target.closest('button')&&!e.target.closest('[data-audio],form'))tone(580,.065)},true)
+document.addEventListener('click',e=>{
+ if(!connected||$('nav').style.display==='none'||modal.open||document.body.className)return
+ if(e.target.closest('button,a,input,textarea,select,dialog,nav,aside,#notice'))return
+ tone(580,.065);play(day())
+})
 function sound(){
  enabled=!enabled;localStorage.sound=enabled?'on':'off'
  if(enabled){if(audioCtx)audioCtx.resume();tone(700,.15)}else audioCtx?.suspend()
@@ -585,10 +593,44 @@ function sound(){
 }
 function soundLabels(){document.querySelectorAll('[data-audio]').forEach(b=>{b.textContent=enabled?'♫ Sound on':'♫ Muted';b.setAttribute('aria-pressed',enabled)})}
 function settings(){
- show('<h2>Game settings</h2><article>Weather<div id=modes></div><small id=source></small></article><article><button class=chip data-audio onclick="sound()"></button> <button class=chip onclick="contact()">Contact</button></article><form id=profile><p><label for=nick>Leaderboard name</label></p><input id=nick maxlength=18 placeholder="Anonymous Lion" autocomplete=off><small>Shown on the board. Leave blank to play anonymously.</small><button class=primary>Save name</button></form>')
- $('#nick').value=localStorage.nick||''
+ const st=serverStats||{currentStreak:personal?.streak||0,longestStreak:personal?.streak||0,totalPlayed:personal?.games||0,bestScore:personal?.best||0,avgScore:personal?.average||0}
+ const acct=currentUser
+  ?'<article><strong>Synced account</strong><br>'+clean(currentUser.name)+' · '+(currentUser.providers||[]).map(p=>'<span class=chip style="padding:2px 7px;font-size:11px">'+clean(p[0].toUpperCase()+p.slice(1))+'</span>').join(' ')+'<div class=tiles style="margin:10px 0 6px"><div><strong>'+st.currentStreak+'d</strong>Streak</div><div><strong>'+(st.totalPlayed?st.bestScore+' m':'—')+'</strong>Best</div><div><strong>'+st.totalPlayed+'</strong>Played</div><div><strong>'+(st.totalPlayed?st.avgScore+' m':'—')+'</strong>Avg</div></div><button class=chip onclick="signOutUser()">Sign out</button></article>'
+  :'<article><strong>Account &amp; Sync</strong><br><small>Playing as guest — sign in to sync progress &amp; streak.</small><div id=authBox style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center"></div></article>'
+ show('<h2>Game settings</h2>'+acct+'<article>Weather<div id=modes></div><small id=source></small></article><article><button class=chip data-audio onclick="sound()"></button> <button class=chip onclick="contact()">Contact</button></article><form id=profile><p><label for=nick>Leaderboard name</label></p><input id=nick maxlength=18 placeholder="Anonymous Lion" autocomplete=off><small>Shown on the board. Leave blank to play anonymously.</small><button class=primary>Save name</button></form>')
+ $('#nick').value=localStorage.nick||(currentUser?.name!=='Anonymous Lion'?currentUser?.name||'':'')
  $('#profile').onsubmit=e=>{e.preventDefault();localStorage.nick=$('#nick').value.trim();post('rename',{name:localStorage.nick}).then(sync).then(()=>{topFive();if($('nav').style.display!=='none')home()}).catch(()=>{});modal.close()}
- soundLabels();modeLabels()
+ soundLabels();modeLabels();if(!currentUser)mountAuthWidgets()
+}
+async function signOutUser(){
+ await post('auth/logout').catch(()=>{})
+ currentUser=null;await sync().catch(()=>{});topFive();if($('nav').style.display!=='none')home();settings()
+}
+function mountAuthWidgets(){
+ const boxEl=$('#authBox');if(!boxEl)return
+ if(!providersCfg.google&&!providersCfg.telegram){boxEl.innerHTML='<small>Optional Google &amp; Telegram sign-in not enabled on this server.</small>';return}
+ if(providersCfg.google&&providersCfg.googleClientId){
+  const gDiv=document.createElement('div');boxEl.appendChild(gDiv)
+  const renderG=()=>{if(window.google?.accounts?.id){google.accounts.id.initialize({client_id:providersCfg.googleClientId,callback:async res=>{await post('auth/google',{credential:res.credential});await sync();topFive();if($('nav').style.display!=='none')home();settings()}});google.accounts.id.renderButton(gDiv,{theme:'outline',size:'medium'})}}
+  if(window.google?.accounts?.id)renderG()
+  else{const s=document.createElement('script');s.src='https://accounts.google.com/gsi/client';s.async=true;s.defer=true;s.onload=renderG;document.head.appendChild(s)}
+ }
+ if(providersCfg.telegram&&providersCfg.telegramBotUsername){
+  window.onTelegramAuth=async user=>{await post('auth/telegram',user);await sync();topFive();if($('nav').style.display!=='none')home();settings()}
+  const tgWrap=document.createElement('div');tgWrap.id='tgWrap';boxEl.appendChild(tgWrap)
+  const s=document.createElement('script');s.src='https://telegram.org/js/telegram-widget.js?22';s.async=true
+  s.setAttribute('data-telegram-login',providersCfg.telegramBotUsername);s.setAttribute('data-size','medium');s.setAttribute('data-onauth','onTelegramAuth(user)');s.setAttribute('data-request-access','write')
+  tgWrap.appendChild(s)
+  if(/^(127\.0\.0\.1|localhost)$/i.test(location.hostname)||location.protocol!=='https:'){
+   setTimeout(()=>{
+    if(tgWrap.isConnected&&!tgWrap.querySelector('iframe')){
+     const note=document.createElement('small');note.style.cssText='display:block;width:100%;margin-top:4px'
+     note.textContent='Telegram Login requires your live HTTPS domain (linked via @BotFather /setdomain).'
+     boxEl.appendChild(note)
+    }
+   },1800)
+  }
+ }
 }
 function contact(){show('<h2>Contact</h2><p>Our email address is coming soon.</p><button class=chip onclick="settings()">Back to settings</button>')}
 function modeLabels(){
@@ -640,7 +682,10 @@ async function round(){
  main.innerHTML='<p>'+(practice?'Practice · ':'')+'Round '+(i+1)+' / 5 · '+total+' m</p><h2>'+clean(q)+'</h2><progress max='+secs+' value='+secs+'></progress><div id=time>'+secs+' s</div><form><input aria-label="Answer" placeholder="Your answer" autocomplete=off maxlength=80><div class=missMsg id=miss></div><button class=primary>Launch!</button></form>'
  $('main input').focus()
  let duration=secs*1000
- try{const s=await post('round/start',{day:d,roundIdx:i,practice});duration=s.durationMs||duration}catch{}
+ try{const s=await post('round/start',{day:d,roundIdx:i,practice});duration=s.durationMs||duration}
+ catch(e){
+  if(/already completed/i.test(e.message)){await sync().catch(()=>{});const r=get(d);if(r){total=r.total;historyList=r.historyList;cam.mode='home';return finish()}}
+ }
  deadline=Date.now()+duration
  $('main form').onsubmit=e=>{e.preventDefault();answer(false)}
  timer=setInterval(()=>{
@@ -665,7 +710,16 @@ async function answer(isTimeout=false){
  if(btnEl)btnEl.disabled=true
  let res
  try{res=await post('round/answer',{day:d,roundIdx:i,value:raw,practice})}
- catch{res={matched:false,distance:0,timedOut:isTimeout,tier:{key:'dry',name:'Dry Spout',color:'#833c3b',flavor:'Connection error'},hint:''}}
+ catch(e){
+  if(!isTimeout){
+   checking=false
+   if(btnEl)btnEl.disabled=false
+   if(missEl)missEl.textContent=e.message||'Connection error — please retry!'
+   if(inputEl){inputEl.classList.remove('shake');void inputEl.offsetWidth;inputEl.classList.add('shake');inputEl.focus()}
+   return
+  }
+  res={matched:false,distance:0,timedOut:true,tier:{key:'dry',name:'Dry Spout',color:'#833c3b',flavor:e.message||'Connection error'},hint:''}
+ }
  if(!res.matched&&!res.timedOut&&!isTimeout){
   checking=false
   if(btnEl)btnEl.disabled=false
