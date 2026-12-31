@@ -19,7 +19,7 @@ process.env.EDITOR_KEY=EDITOR_KEY
 process.env.TELEGRAM_BOT_TOKEN=TG_BOT_TOKEN
 process.env.TELEGRAM_BOT_USERNAME='MerlionTestBot'
 
-const {server,db,today,pick}=require('../server.cjs')
+const {server,db,ready,today,pick,normalizeTursoUrl,encodeTursoArg,decodeTursoValue,decodeTursoResult}=require('../server.cjs')
 let baseUrl=''
 
 async function req(route,opts={}){
@@ -84,6 +84,7 @@ describe('bank.cjs helpers',()=>{
 
 describe('server.cjs API & persistence',()=>{
  before(async()=>{
+  await ready
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   baseUrl=`http://127.0.0.1:${server.address().port}`
  })
@@ -94,10 +95,11 @@ describe('server.cjs API & persistence',()=>{
   fs.rmSync(tmpDir,{recursive:true,force:true})
  })
 
- it('GET /health returns 200 and { ok: true }',async()=>{
+ it('GET /health returns 200 and { ok: true, db: "sqlite" }',async()=>{
   const {res,json}=await req('/health',{method:'GET',headers:{}})
   assert.equal(res.status,200)
   assert.equal(json.ok,true)
+  assert.equal(json.db,'sqlite')
   assert.equal(typeof json.now,'number')
  })
 
@@ -161,7 +163,7 @@ describe('server.cjs API & persistence',()=>{
   for(let r=0;r<5;r++){
    const st=await req('/round/start',{headers:{Cookie:playerCookie},body:JSON.stringify({day:now,roundIdx:r})})
    assert.equal(st.res.status,200)
-   const validGuess=parseAnswerGroup(pick(now)[r][1].split(',')[0]).canonical
+   const validGuess=parseAnswerGroup((await pick(now))[r][1].split(',')[0]).canonical
    const ans=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day:now,roundIdx:r,value:validGuess})})
    assert.equal(ans.res.status,200)
    assert.equal(ans.json.matched,true)
@@ -248,7 +250,7 @@ describe('server.cjs API & persistence',()=>{
   assert.equal(miss1.json.matched,false)
   assert.equal(miss1.json.timedOut,false)
   // Round 1 must still be open for a valid retry
-  const validGuess1=parseAnswerGroup(pick(day)[1][1].split(',')[0]).canonical
+  const validGuess1=parseAnswerGroup((await pick(day))[1][1].split(',')[0]).canonical
   const hit1=await req('/round/answer',{headers:{Cookie:playerCookie},body:JSON.stringify({day,roundIdx:1,value:validGuess1})})
   assert.equal(hit1.res.status,200)
   assert.equal(hit1.json.matched,true)
@@ -350,17 +352,17 @@ describe('server.cjs API & persistence',()=>{
   }
  })
 describe('Singapore daily and weekly stats',()=>{
- it('counts past fields only in lifetime totals, retains streak until midnight and resets Monday',()=>{
+ it('counts past fields only in lifetime totals, retains streak until midnight and resets Monday',async()=>{
   const {progress}=require('../server.cjs')
   const monday=21004
   const put=(n,when=n)=>db.prepare('INSERT INTO plays(day,id,name,answers,created_at) VALUES(?,?,?,?,?)').run(n,'test-streak','A','[-1,-1,-1,-1,-1]',when*86400-28800)
   assert.equal((monday+3)%7,0)
   put(monday-4);put(monday-3,monday);put(monday-2);put(monday-1)
-  const before=progress(monday,'test-streak')
+  const before=await progress(monday,'test-streak')
   assert.equal(before.games,4);assert.equal(before.streak,2);assert.equal(before.weekly.length,0)
-  assert.equal(progress(monday+1,'test-streak').streak,0)
+  assert.equal((await progress(monday+1,'test-streak')).streak,0)
   put(monday);put(monday+1)
-  const after=progress(monday+1,'test-streak')
+  const after=await progress(monday+1,'test-streak')
   assert.equal(after.streak,4);assert.equal(after.weekly[0].days,2)
   assert.equal(after.weekly[0].you,true);assert.equal(after.average,0)
  })
@@ -374,7 +376,7 @@ describe('Singapore daily and weekly stats',()=>{
   const day=today()-4
   for(let r=0;r<5;r++){
    await req('/round/start',{headers:{Cookie:guestCookie},body:JSON.stringify({day,roundIdx:r})})
-   const valid=parseAnswerGroup(pick(day)[r][1].split(',')[0]).canonical
+   const valid=parseAnswerGroup((await pick(day))[r][1].split(',')[0]).canonical
    await req('/round/answer',{headers:{Cookie:guestCookie},body:JSON.stringify({day,roundIdx:r,value:valid})})
   }
   const sub=await req('/submit',{headers:{Cookie:guestCookie},body:JSON.stringify({day,name:'Guest Lion'})})
@@ -428,7 +430,7 @@ describe('Singapore daily and weekly stats',()=>{
   const guest2=g2.cookies.find(c=>c.startsWith('player=')).split(';')[0]
   for(let r=0;r<5;r++){
    await req('/round/start',{headers:{Cookie:guest2},body:JSON.stringify({day,roundIdx:r})})
-   const valid=parseAnswerGroup(pick(day)[r][1].split(',')[0]).canonical
+   const valid=parseAnswerGroup((await pick(day))[r][1].split(',')[0]).canonical
    await req('/round/answer',{headers:{Cookie:guest2},body:JSON.stringify({day,roundIdx:r,value:valid})})
   }
   await req('/submit',{headers:{Cookie:guest2},body:JSON.stringify({day,name:'Guest2'})})
@@ -444,7 +446,7 @@ describe('Singapore daily and weekly stats',()=>{
   const user2Cookie=login2.cookies.find(c=>c.startsWith('user_session=')).split(';')[0]
   const st2=await req('/round/start',{headers:{Cookie:user2Cookie},body:JSON.stringify({day,roundIdx:1})})
   assert.equal(st2.res.status,200)
-  const valid2=parseAnswerGroup(pick(day)[1][1].split(',')[0]).canonical
+  const valid2=parseAnswerGroup((await pick(day))[1][1].split(',')[0]).canonical
   const ans2=await req('/round/answer',{headers:{Cookie:user2Cookie},body:JSON.stringify({day,roundIdx:1,value:valid2})})
   assert.equal(ans2.res.status,200)
   assert.equal(ans2.json.matched,true)
@@ -456,30 +458,30 @@ describe('Singapore daily and weekly stats',()=>{
   assert.equal(afterLo.json.user,null)
  })
 
- it('computeStats() calculates streaks for played today, yesterday only, and missed yesterday',()=>{
+ it('computeStats() calculates streaks for played today, yesterday only, and missed yesterday',async()=>{
   const {computeStats}=require('../server.cjs')
   const base=21100
   const guest='streak-guest-id'
   const insert=(d)=>db.prepare('INSERT INTO plays(day,id,name,answers) VALUES(?,?,?,?)').run(d,guest,'S','[-1,-1,-1,-1,-1]')
   insert(base-2);insert(base-1)
   // Played yesterday only -> currentStreak = 2
-  assert.equal(computeStats(base,guest,null).currentStreak,2)
+  assert.equal((await computeStats(base,guest,null)).currentStreak,2)
   // Missed yesterday (querying at base+1) -> currentStreak = 0, longestStreak = 2
-  const missed=computeStats(base+1,guest,null)
+  const missed=await computeStats(base+1,guest,null)
   assert.equal(missed.currentStreak,0)
   assert.equal(missed.longestStreak,2)
   // Played today -> currentStreak = 3
   insert(base)
-  assert.equal(computeStats(base,guest,null).currentStreak,3)
+  assert.equal((await computeStats(base,guest,null)).currentStreak,3)
  })
 
- it('pick(day) returns 5 distinct categories per day and no repeats over 14 consecutive days',()=>{
+ it('pick(day) returns 5 distinct categories per day and no repeats over 14 consecutive days',async()=>{
   const catByPrompt=new Map(BANK_ITEMS.map(item=>[item.prompt,item.category]))
   const startDay=today()+50 // clean unscheduled range
   const recentWindow=[]
   for(let offset=0;offset<14;offset++){
    const d=startDay+offset
-   const items=pick(d)
+   const items=await pick(d)
    assert.equal(items.length,5)
    const cats=items.map(([q])=>catByPrompt.get(q))
    assert.equal(new Set(cats).size,5,`Expected 5 distinct categories on day ${d}`)
@@ -490,6 +492,26 @@ describe('Singapore daily and weekly stats',()=>{
    }
    recentWindow.push(new Set(items.map(([q])=>q)))
   }
+ })
+
+ it('Turso URL normalizer, arg encoder, and row decoder handle null, integers, floats, and strings',()=>{
+  assert.equal(normalizeTursoUrl('libsql://merlion-miles-test.turso.io/'),'https://merlion-miles-test.turso.io')
+  assert.deepEqual(encodeTursoArg(null),{type:'null'})
+  assert.deepEqual(encodeTursoArg(undefined),{type:'null'})
+  assert.deepEqual(encodeTursoArg(42),{type:'integer',value:'42'})
+  assert.deepEqual(encodeTursoArg(3.14),{type:'float',value:3.14})
+  assert.deepEqual(encodeTursoArg('hello'),{type:'text',value:'hello'})
+
+  assert.equal(decodeTursoValue({type:'null'}),null)
+  assert.equal(decodeTursoValue({type:'integer',value:'20818'}),20818)
+  assert.equal(decodeTursoValue({type:'float',value:2.5}),2.5)
+  assert.equal(decodeTursoValue({type:'text',value:'bhu'}),'bhu')
+
+  const rows=decodeTursoResult({
+   cols:[{name:'day'},{name:'name'},{name:'ratio'},{name:'user_id'}],
+   rows:[[{type:'integer',value:'20818'},{type:'text',value:'bhu'},{type:'float',value:0.5},{type:'null'}]]
+  })
+  assert.deepEqual(rows,[{day:20818,name:'bhu',ratio:0.5,user_id:null}])
  })
 
  it('spot-checks 10+ NTU shorthand answers across curated prompts and confirms #L1 scores 10 m on cold start',()=>{

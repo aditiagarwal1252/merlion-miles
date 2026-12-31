@@ -28,11 +28,106 @@ if(!preview&&(!accounts.every(v=>v&&v.length>=24)||accounts[0]===accounts[1])){
  throw Error('Set distinct OWNER_KEY and EDITOR_KEY (24+ random characters each)')
 }
 
-const db=new DatabaseSync(process.env.DB_PATH||'miles.sqlite')
-db.exec(`
-PRAGMA journal_mode = WAL;
-PRAGMA busy_timeout = 5000;
-PRAGMA foreign_keys = ON;
+const normalizeTursoUrl=raw=>String(raw||'').trim().replace(/^libsql:\/\//i,'https://').replace(/\/+$/,'')
+const TURSO_URL=process.env.TURSO_DATABASE_URL?normalizeTursoUrl(process.env.TURSO_DATABASE_URL):''
+const TURSO_TOKEN=process.env.TURSO_AUTH_TOKEN||''
+const dbMode=TURSO_URL?'turso':'sqlite'
+const db=TURSO_URL?null:new DatabaseSync(process.env.DB_PATH||'miles.sqlite')
+
+function encodeTursoArg(v){
+ if(v===null||v===undefined)return {type:'null'}
+ if(typeof v==='number')return Number.isInteger(v)?{type:'integer',value:String(v)}:{type:'float',value:v}
+ return {type:'text',value:String(v)}
+}
+
+function decodeTursoValue(cell){
+ if(!cell||cell.type==='null')return null
+ if(cell.type==='integer'||cell.type==='float')return Number(cell.value)
+ return String(cell.value??'')
+}
+
+function decodeTursoResult(result){
+ if(!result||!Array.isArray(result.cols)||!Array.isArray(result.rows))return []
+ const names=result.cols.map(c=>c.name)
+ return result.rows.map(row=>{
+  const obj={}
+  for(let i=0;i<names.length;i++)obj[names[i]]=decodeTursoValue(row[i])
+  return obj
+ })
+}
+
+async function tursoPipeline(statements){
+ const res=await fetch(TURSO_URL+'/v2/pipeline',{
+  method:'POST',
+  headers:{'Authorization':'Bearer '+TURSO_TOKEN,'Content-Type':'application/json'},
+  body:JSON.stringify({
+   requests:[
+    ...statements.map(s=>({type:'execute',stmt:{sql:s.sql,args:(s.args||[]).map(encodeTursoArg)}})),
+    {type:'close'}
+   ]
+  }),
+  signal:AbortSignal.timeout(15000)
+ })
+ if(!res.ok){
+  const errText=await res.text().catch(()=>'')
+  throw Error(`Turso HTTP ${res.status}: ${errText}`)
+ }
+ const data=await res.json()
+ const out=[]
+ for(let i=0;i<statements.length;i++){
+  const r=data.results?.[i]
+  if(!r||r.type==='error')throw Error('Turso error: '+(r?.error?.message||JSON.stringify(r?.error||'Unknown')))
+  out.push(r.response?.result)
+ }
+ return out
+}
+
+async function all(sql,...v){
+ if(TURSO_URL){
+  const [res]=await tursoPipeline([{sql,args:v}])
+  return decodeTursoResult(res)
+ }
+ return db.prepare(sql).all(...v)
+}
+
+async function one(sql,...v){
+ const rows=await all(sql,...v)
+ return rows[0]
+}
+
+async function run(sql,...v){
+ if(TURSO_URL){
+  const [res]=await tursoPipeline([{sql,args:v}])
+  return {changes:res?.affected_row_count??0,lastInsertRowid:res?.last_insert_rowid}
+ }
+ return db.prepare(sql).run(...v)
+}
+
+async function exec(sql){
+ if(TURSO_URL){
+  const stmts=sql.split(';').map(s=>s.trim()).filter(Boolean).map(s=>({sql:s,args:[]}))
+  if(stmts.length)await tursoPipeline(stmts)
+  return
+ }
+ db.exec(sql)
+}
+
+async function batch(statements){
+ if(!statements.length)return []
+ if(TURSO_URL)return tursoPipeline(statements)
+ db.exec('BEGIN IMMEDIATE')
+ try{
+  const out=statements.map(s=>db.prepare(s.sql).run(...(s.args||[])))
+  db.exec('COMMIT')
+  return out
+ }catch(e){db.exec('ROLLBACK');throw e}
+}
+
+async function initDb(){
+ if(!TURSO_URL){
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;')
+ }
+ await exec(`
 CREATE TABLE IF NOT EXISTS fields(day INTEGER PRIMARY KEY,items TEXT,status TEXT,author TEXT,rev INTEGER);
 CREATE TABLE IF NOT EXISTS ideas(id INTEGER PRIMARY KEY,body TEXT,day INTEGER,done INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS plays(
@@ -43,6 +138,7 @@ CREATE TABLE IF NOT EXISTS plays(
  answers TEXT NOT NULL,
  hidden INTEGER NOT NULL DEFAULT 0,
  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+ user_id TEXT,
  UNIQUE(day,id)
 );
 CREATE TABLE IF NOT EXISTS starts(day INTEGER,id TEXT,PRIMARY KEY(day,id));
@@ -90,40 +186,38 @@ CREATE TABLE IF NOT EXISTS user_sessions(
 );
 `)
 
-const all=(sql,...v)=>db.prepare(sql).all(...v)
-const one=(sql,...v)=>db.prepare(sql).get(...v)
-const run=(sql,...v)=>db.prepare(sql).run(...v)
+ const cols=await all('PRAGMA table_info(plays)')
+ if(!cols.some(col=>col.name==='play_id')){
+  await batch([
+   {sql:`CREATE TABLE plays_new (
+    play_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day INTEGER NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    answers TEXT NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    user_id TEXT,
+    UNIQUE(day, id)
+   )`},
+   {sql:'INSERT INTO plays_new(day, id, name, answers, hidden) SELECT day, id, name, answers, hidden FROM plays'},
+   {sql:'DROP TABLE plays'},
+   {sql:'ALTER TABLE plays_new RENAME TO plays'}
+  ])
+ }else if(!cols.some(col=>col.name==='user_id')){
+  await exec('ALTER TABLE plays ADD COLUMN user_id TEXT')
+ }
 
-if(!all('PRAGMA table_info(plays)').some(col=>col.name==='play_id')){
- db.exec(`BEGIN IMMEDIATE;
-  CREATE TABLE plays_new (
-   play_id INTEGER PRIMARY KEY AUTOINCREMENT,
-   day INTEGER NOT NULL,
-   id TEXT NOT NULL,
-   name TEXT NOT NULL,
-   answers TEXT NOT NULL,
-   hidden INTEGER NOT NULL DEFAULT 0,
-   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
-   UNIQUE(day, id)
-  );
-  INSERT INTO plays_new(day, id, name, answers, hidden)
-   SELECT day, id, name, answers, hidden FROM plays;
-  DROP TABLE plays;
-  ALTER TABLE plays_new RENAME TO plays;
- COMMIT;`)
-}
-
-if(!all('PRAGMA table_info(plays)').some(col=>col.name==='user_id')){
- db.exec('ALTER TABLE plays ADD COLUMN user_id TEXT')
-}
-
-db.exec(`
+ await exec(`
 CREATE INDEX IF NOT EXISTS idx_ideas_done_id ON ideas(done, id DESC);
 CREATE INDEX IF NOT EXISTS idx_plays_day_hidden ON plays(day, hidden);
 CREATE INDEX IF NOT EXISTS idx_plays_user_day ON plays(user_id, day);
 CREATE INDEX IF NOT EXISTS idx_starts_day ON starts(day);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
 `)
+}
+
+const ready=initDb()
 
 const today=()=>Math.floor((Date.now()+28800000)/86400000)
 const cleanName=raw=>String(raw??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,18)||'Anonymous Lion'
@@ -133,7 +227,6 @@ const BANK_BY_CAT=(()=>{
   if(!groups.has(item.category))groups.set(item.category,[])
   groups.get(item.category).push([item.prompt,item.answers.join(',')])
  }
- // Deterministic shuffle per category so rounds don't follow file order
  let s=20260809
  const nextRand=()=>{s=(s*16807)%2147483647;return s/2147483647}
  for(const arr of groups.values()){
@@ -144,8 +237,8 @@ const BANK_BY_CAT=(()=>{
  return [...groups.entries()]
 })()
 
-const pick=n=>{
- const f=one("SELECT items FROM fields WHERE day=? AND status='Scheduled'",n)
+async function pick(n){
+ const f=await one("SELECT items FROM fields WHERE day=? AND status='Scheduled'",n)
  if(f)return JSON.parse(f.items)
  const numCats=BANK_BY_CAT.length
  const q=Math.floor(n/numCats),r=((n%numCats)+numCats)%numCats,skip=r
@@ -160,8 +253,8 @@ const pick=n=>{
  return chosen.slice(rot).concat(chosen.slice(0,rot))
 }
 
-function ranking(n,id,visit,authUser=null){
- const qs=pick(n),rows=all('SELECT play_id AS num,* FROM plays WHERE day=?',n),counts=qs.map(()=>({}))
+async function ranking(n,id,visit,authUser=null){
+ const qs=await pick(n),rows=await all('SELECT play_id AS num,* FROM plays WHERE day=?',n),counts=qs.map(()=>({}))
  const seedWeights=qs.map(([,a])=>promptSeeds(a))
  const seedTotals=seedWeights.map(sw=>sw.reduce((s,w)=>s+w,0))
  for(const r of rows){
@@ -188,15 +281,15 @@ function ranking(n,id,visit,authUser=null){
  return {scores,counts}
 }
 
-function computeStats(now,guestId,authUser=null){
+async function computeStats(now,guestId,authUser=null){
  const rows=authUser
-  ?all('SELECT DISTINCT day FROM plays WHERE user_id=? ORDER BY day ASC',authUser.id)
-  :all('SELECT DISTINCT day FROM plays WHERE id=? AND user_id IS NULL ORDER BY day ASC',guestId)
+  ?await all('SELECT DISTINCT day FROM plays WHERE user_id=? ORDER BY day ASC',authUser.id)
+  :await all('SELECT DISTINCT day FROM plays WHERE id=? AND user_id IS NULL ORDER BY day ASC',guestId)
  const playedDays={}
  let totalPlayed=0,bestScore=0,sumScore=0,totalRare=0
  for(const {day:d} of rows){
   let found=null
-  ranking(d,guestId,(_,res)=>{if(res.you)found=res},authUser)
+  await ranking(d,guestId,(_,res)=>{if(res.you)found=res},authUser)
   if(!found)continue
   playedDays[d]={score:found.score,rare:found.rare}
   totalPlayed++
@@ -224,15 +317,16 @@ function computeStats(now,guestId,authUser=null){
  }
 }
 
-function progress(now,id,authUser=null){
+async function progress(now,id,authUser=null){
  const monday=now-(now+3)%7
  const week=new Map(),history=[]
- const days=new Set((authUser
-  ?all('SELECT day FROM plays WHERE user_id=? AND day<=?',authUser.id,now)
-  :all('SELECT day FROM plays WHERE id=? AND user_id IS NULL AND day<=?',id,now)).map(v=>v.day))
+ const dayRows=authUser
+  ?await all('SELECT day FROM plays WHERE user_id=? AND day<=?',authUser.id,now)
+  :await all('SELECT day FROM plays WHERE id=? AND user_id IS NULL AND day<=?',id,now)
+ const days=new Set(dayRows.map(v=>v.day))
  for(let k=monday;k<=now;k++)days.add(k)
  for(const k of [...days].sort((a,b)=>b-a)){
-  ranking(k,id,(row,result)=>{
+  await ranking(k,id,(row,result)=>{
    const onTime=Math.floor((row.created_at+28800)/86400)===k
    if(result.you)history.push({day:k,score:result.score,onTime})
    if(k<monday||!onTime)return
@@ -291,7 +385,7 @@ const cleanupTimer=setInterval(()=>{
   const fresh=list.filter(t=>now-t<win)
   if(fresh.length)routeHits.set(k,fresh);else routeHits.delete(k)
  }
- try{run('DELETE FROM user_sessions WHERE expires_at <= unixepoch()')}catch{}
+ ready.then(()=>run('DELETE FROM user_sessions WHERE expires_at <= unixepoch()')).catch(()=>{})
 },60000)
 cleanupTimer.unref()
 
@@ -302,56 +396,56 @@ const providerCfg=()=>({
  googleClientId:GOOGLE_CLIENT_ID||null,
  telegramBotUsername:TELEGRAM_BOT_USERNAME||null
 })
-function getUserSession(cookies){
+async function getUserSession(cookies){
  const raw=cookies.match(/(?:^|; )user_session=([a-f0-9]{64})/)?.[1]
  if(!raw)return null
- const row=one('SELECT u.id,u.display_name FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>unixepoch()',sha256(raw))
+ const row=await one('SELECT u.id,u.display_name FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>unixepoch()',sha256(raw))
  if(!row)return null
- const providers=all('SELECT provider FROM user_identities WHERE user_id=?',row.id).map(r=>r.provider)
+ const providers=(await all('SELECT provider FROM user_identities WHERE user_id=?',row.id)).map(r=>r.provider)
  return {id:row.id,name:row.display_name,providers}
 }
-function mergeGuestToUser(guestId,userId){
- db.exec('BEGIN IMMEDIATE')
- try{
-  const guestPlays=all('SELECT play_id,day,user_id FROM plays WHERE id=?',guestId)
-  const blockedDays=new Set()
-  for(const gp of guestPlays){
-   if(gp.user_id&&gp.user_id!==userId){blockedDays.add(gp.day);continue}
-   if(!gp.user_id&&!one('SELECT 1 FROM plays WHERE user_id=? AND day=?',userId,gp.day)){
-    run('UPDATE plays SET user_id=? WHERE play_id=?',userId,gp.play_id)
-   }else if(!gp.user_id){
-    blockedDays.add(gp.day)
-   }
+async function mergeGuestToUser(guestId,userId){
+ const guestPlays=await all('SELECT play_id,day,user_id FROM plays WHERE id=?',guestId)
+ const userPlays=new Set((await all('SELECT day FROM plays WHERE user_id=?',userId)).map(r=>r.day))
+ const blockedDays=new Set()
+ const stmts=[]
+ for(const gp of guestPlays){
+  if(gp.user_id&&gp.user_id!==userId){blockedDays.add(gp.day);continue}
+  if(!gp.user_id&&!userPlays.has(gp.day)){
+   stmts.push({sql:'UPDATE plays SET user_id=? WHERE play_id=?',args:[userId,gp.play_id]})
+   userPlays.add(gp.day)
+  }else if(!gp.user_id){
+   blockedDays.add(gp.day)
   }
-  const uid='u:'+userId
-  for(const st of all('SELECT day FROM starts WHERE id=?',guestId)){
-   if(!blockedDays.has(st.day))run('INSERT OR IGNORE INTO starts(day,id) VALUES(?,?)',st.day,uid)
-  }
-  for(const rd of all('SELECT day,round_idx,started_at,answered_at,answer_idx,raw_guess FROM rounds WHERE id=?',guestId)){
-   if(!blockedDays.has(rd.day))run('INSERT OR IGNORE INTO rounds(day,id,round_idx,started_at,answered_at,answer_idx,raw_guess) VALUES(?,?,?,?,?,?,?)',rd.day,uid,rd.round_idx,rd.started_at,rd.answered_at,rd.answer_idx,rd.raw_guess)
-  }
-  db.exec('COMMIT')
- }catch(e){db.exec('ROLLBACK');throw e}
+ }
+ const uid='u:'+userId
+ for(const st of await all('SELECT day FROM starts WHERE id=?',guestId)){
+  if(!blockedDays.has(st.day))stmts.push({sql:'INSERT OR IGNORE INTO starts(day,id) VALUES(?,?)',args:[st.day,uid]})
+ }
+ for(const rd of await all('SELECT day,round_idx,started_at,answered_at,answer_idx,raw_guess FROM rounds WHERE id=?',guestId)){
+  if(!blockedDays.has(rd.day))stmts.push({sql:'INSERT OR IGNORE INTO rounds(day,id,round_idx,started_at,answered_at,answer_idx,raw_guess) VALUES(?,?,?,?,?,?,?)',args:[rd.day,uid,rd.round_idx,rd.started_at,rd.answered_at,rd.answer_idx,rd.raw_guess]})
+ }
+ if(stmts.length)await batch(stmts)
 }
-function upsertUserIdentity(provider,providerId,suggestedName,guestId,cookieFn,existingUser=null){
+async function upsertUserIdentity(provider,providerId,suggestedName,guestId,cookieFn,existingUser=null){
  const nowSec=Math.floor(Date.now()/1000)
- const row=one('SELECT user_id FROM user_identities WHERE provider=? AND provider_id=?',provider,providerId)
+ const row=await one('SELECT user_id FROM user_identities WHERE provider=? AND provider_id=?',provider,providerId)
  let userId=row?.user_id
  if(!userId){
   if(existingUser){
    userId=existingUser.id
   }else{
    userId=crypto.randomBytes(16).toString('hex')
-   run('INSERT INTO users(id,display_name,created_at) VALUES(?,?,?)',userId,cleanName(suggestedName),nowSec)
+   await run('INSERT INTO users(id,display_name,created_at) VALUES(?,?,?)',userId,cleanName(suggestedName),nowSec)
   }
-  run('INSERT OR IGNORE INTO user_identities(provider,provider_id,user_id,created_at) VALUES(?,?,?,?)',provider,providerId,userId,nowSec)
+  await run('INSERT OR IGNORE INTO user_identities(provider,provider_id,user_id,created_at) VALUES(?,?,?,?)',provider,providerId,userId,nowSec)
  }
- mergeGuestToUser(guestId,userId)
+ await mergeGuestToUser(guestId,userId)
  const rawTok=token(),exp=nowSec+2592000
- run('INSERT INTO user_sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',sha256(rawTok),userId,exp)
+ await run('INSERT INTO user_sessions(token_hash,user_id,expires_at) VALUES(?,?,?)',sha256(rawTok),userId,exp)
  cookieFn('user_session',rawTok,2592000)
- const user=one('SELECT id,display_name FROM users WHERE id=?',userId)
- const providers=all('SELECT provider FROM user_identities WHERE user_id=?',userId).map(r=>r.provider)
+ const user=await one('SELECT id,display_name FROM users WHERE id=?',userId)
+ const providers=(await all('SELECT provider FROM user_identities WHERE user_id=?',userId)).map(r=>r.provider)
  return {id:user.id,name:user.display_name,providers}
 }
 
@@ -370,9 +464,10 @@ const server=http.createServer(async(req,res)=>{
   res.end(JSON.stringify(obj))
  }
  try{
+  await ready
   const route=req.url.split('?')[0],now=today(),listenPort=server.address()?.port??port
   if(preview&&req.headers.host!=='127.0.0.1:'+listenPort)return send({error:'Local preview only'},403)
-  if(req.method==='GET'&&route==='/health')return send({ok:true,now})
+  if(req.method==='GET'&&route==='/health')return send({ok:true,db:dbMode,now})
   if(req.method==='GET'&&['/','/index.html','/admin','/admin.html'].includes(route)){
    res.writeHead(200,{
     ...secHeaders,
@@ -387,8 +482,8 @@ const server=http.createServer(async(req,res)=>{
    const cookies=req.headers.cookie||''
    let guestId=cookies.match(/(?:^|; )player=([a-f0-9]{64})/)?.[1]
    if(!guestId){guestId=token();cookie('player',guestId,31536000)}
-   const authUser=getUserSession(cookies)
-   return send({user:authUser,providers:providerCfg(),stats:computeStats(now,guestId,authUser)})
+   const authUser=await getUserSession(cookies)
+   return send({user:authUser,providers:providerCfg(),stats:await computeStats(now,guestId,authUser)})
   }
   const ct=(req.headers['content-type']||'').split(';')[0].trim().toLowerCase()
   if(req.method!=='POST'||ct!=='application/json'||(req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)){
@@ -401,7 +496,7 @@ const server=http.createServer(async(req,res)=>{
   const sid=cookies.match(/(?:^|; )admin=([a-f0-9]+)/)?.[1],session=sessions.get(sid)
   let guestId=cookies.match(/(?:^|; )player=([a-f0-9]{64})/)?.[1]
   if(!guestId){guestId=token();cookie('player',guestId,31536000)}
-  const authUser=getUserSession(cookies)
+  const authUser=await getUserSession(cookies)
   const id=authUser?'u:'+authUser.id:guestId
 
   const ip=clientIp(req)
@@ -419,12 +514,12 @@ const server=http.createServer(async(req,res)=>{
   if(route==='/logout'){sessions.delete(sid);cookie('admin','',0);return send({ok:true})}
   if(route==='/auth/logout'){
    const rawTok=cookies.match(/(?:^|; )user_session=([a-f0-9]{64})/)?.[1]
-   if(rawTok)run('DELETE FROM user_sessions WHERE token_hash=?',sha256(rawTok))
+   if(rawTok)await run('DELETE FROM user_sessions WHERE token_hash=?',sha256(rawTok))
    cookie('user_session','',0)
    return send({ok:true})
   }
   if(route==='/auth/me'){
-   return send({user:authUser,providers:providerCfg(),stats:computeStats(now,guestId,authUser)})
+   return send({user:authUser,providers:providerCfg(),stats:await computeStats(now,guestId,authUser)})
   }
   if(route==='/auth/google'){
    if(!GOOGLE_CLIENT_ID)fail('Google Sign-In not configured')
@@ -436,8 +531,8 @@ const server=http.createServer(async(req,res)=>{
    if(info.aud!==GOOGLE_CLIENT_ID||!emailOk||!['accounts.google.com','https://accounts.google.com'].includes(info.iss)||Number(info.exp)*1000<=Date.now()||typeof info.sub!=='string'){
     fail('Google token verification failed',401)
    }
-   const user=upsertUserIdentity('google',info.sub,info.name||info.given_name||'NTU Lion',guestId,cookie,authUser)
-   return send({ok:true,user,providers:providerCfg(),stats:computeStats(now,guestId,user)})
+   const user=await upsertUserIdentity('google',info.sub,info.name||info.given_name||'NTU Lion',guestId,cookie,authUser)
+   return send({ok:true,user,providers:providerCfg(),stats:await computeStats(now,guestId,user)})
   }
   if(route==='/auth/telegram'){
    if(!TELEGRAM_BOT_TOKEN)fail('Telegram Login not configured')
@@ -453,39 +548,44 @@ const server=http.createServer(async(req,res)=>{
    const expected=crypto.createHmac('sha256',secret).update(checkStr).digest()
    const actual=Buffer.from(b.hash,'hex')
    if(expected.length!==actual.length||!crypto.timingSafeEqual(expected,actual))fail('Invalid Telegram signature',401)
-   const user=upsertUserIdentity('telegram',tgId,b.first_name||b.username||'NTU Lion',guestId,cookie,authUser)
-   return send({ok:true,user,providers:providerCfg(),stats:computeStats(now,guestId,user)})
+   const user=await upsertUserIdentity('telegram',tgId,b.first_name||b.username||'NTU Lion',guestId,cookie,authUser)
+   return send({ok:true,user,providers:providerCfg(),stats:await computeStats(now,guestId,user)})
   }
-  if(route==='/progress')return send({...progress(now,guestId,authUser),user:authUser})
+  if(route==='/progress')return send({...(await progress(now,guestId,authUser)),user:authUser})
   if(route==='/game'){
    const fields={}
    for(let k=now-6;k<=now;k++){
-    const qs=pick(k),r=ranking(k,guestId,null,authUser),played=r.scores.some(s=>s.you)
+    const qs=await pick(k),r=await ranking(k,guestId,null,authUser),played=r.scores.some(s=>s.you)
     fields[k]={
      prompts:qs.map(([q])=>q),
      ...r,
      labels:(k===now-1||played)?qs.map(([,a])=>a.split(',').map(x=>parseAnswerGroup(x).canonical)):undefined
     }
    }
-   return send({now,fields,roundSeconds:ROUND_SECONDS,user:authUser,providers:providerCfg(),stats:computeStats(now,guestId,authUser)})
+   return send({now,fields,roundSeconds:ROUND_SECONDS,user:authUser,providers:providerCfg(),stats:await computeStats(now,guestId,authUser)})
   }
   if(route==='/idea'){
    if(typeof b.text!=='string')fail('Enter a short question')
    const text=b.text.replace(/[\u0000-\u001f\u007f]/g,'').trim()
    if(!text||text.length>240)fail('Enter a short question')
-   run('INSERT INTO ideas(body,day) VALUES(?,?)',text,now)
+   await run('INSERT INTO ideas(body,day) VALUES(?,?)',text,now)
    return send({ok:true})
   }
-  if(route==='/start'&&valid){run('INSERT OR IGNORE INTO starts VALUES(?,?)',n,id);return send({ok:true})}
+  if(route==='/start'&&valid){await run('INSERT OR IGNORE INTO starts VALUES(?,?)',n,id);return send({ok:true})}
   if(route==='/round/start'&&valid){
    const roundIdx=b.roundIdx,practice=Boolean(b.practice)
    if(!Number.isInteger(roundIdx)||roundIdx<0||roundIdx>4)fail('Invalid round index')
    let startedAt=Date.now()
    if(!practice){
-    if(authUser?one('SELECT 1 FROM plays WHERE day=? AND user_id=?',n,authUser.id):one('SELECT 1 FROM plays WHERE day=? AND id=? AND user_id IS NULL',n,guestId))fail('Already completed this field')
-    run('INSERT OR IGNORE INTO starts VALUES(?,?)',n,id)
-    run('INSERT OR IGNORE INTO rounds(day,id,round_idx,started_at) VALUES(?,?,?,?)',n,id,roundIdx,startedAt)
-    startedAt=one('SELECT started_at FROM rounds WHERE day=? AND id=? AND round_idx=?',n,id,roundIdx).started_at
+    const done=authUser
+     ?await one('SELECT 1 FROM plays WHERE day=? AND user_id=?',n,authUser.id)
+     :await one('SELECT 1 FROM plays WHERE day=? AND id=? AND user_id IS NULL',n,guestId)
+    if(done)fail('Already completed this field')
+    await batch([
+     {sql:'INSERT OR IGNORE INTO starts VALUES(?,?)',args:[n,id]},
+     {sql:'INSERT OR IGNORE INTO rounds(day,id,round_idx,started_at) VALUES(?,?,?,?)',args:[n,id,roundIdx,startedAt]}
+    ])
+    startedAt=(await one('SELECT started_at FROM rounds WHERE day=? AND id=? AND round_idx=?',n,id,roundIdx)).started_at
    }
    return send({ok:true,startedAt,durationMs:ROUND_SECONDS[roundIdx]*1000})
   }
@@ -494,28 +594,28 @@ const server=http.createServer(async(req,res)=>{
    if(!Number.isInteger(roundIdx)||roundIdx<0||roundIdx>4)fail('Invalid round index')
    if(typeof b.value!=='string')fail('Invalid answer')
    const guess=b.value.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,80)
-   const [,answerList]=pick(n)[roundIdx],groups=answerList.split(',').map(parseAnswerGroup)
+   const [,answerList]=(await pick(n))[roundIdx],groups=answerList.split(',').map(parseAnswerGroup)
    const maxMs=ROUND_SECONDS[roundIdx]*1000+3000
    let answerIdx=-1,timedOut=false
    if(!practice){
-    const row=one('SELECT started_at,answered_at FROM rounds WHERE day=? AND id=? AND round_idx=?',n,id,roundIdx)
+    const row=await one('SELECT started_at,answered_at FROM rounds WHERE day=? AND id=? AND round_idx=?',n,id,roundIdx)
     if(!row)fail('Round not started')
     if(row.answered_at!==null)fail('Round already answered')
     const nowMs=Date.now()
     if(nowMs-row.started_at>maxMs||(!guess&&nowMs-row.started_at>=maxMs-3000)){
      timedOut=true
-     run('UPDATE rounds SET answered_at=?,answer_idx=-1 WHERE day=? AND id=? AND round_idx=?',nowMs,n,id,roundIdx)
+     await run('UPDATE rounds SET answered_at=?,answer_idx=-1 WHERE day=? AND id=? AND round_idx=?',nowMs,n,id,roundIdx)
     }else if(!guess){
      return send({matched:false,timedOut:false,blank:true,message:'Type an answer'})
     }else{
      answerIdx=matchAnswer(guess,groups)
      if(answerIdx<0){
-      run('UPDATE rounds SET raw_guess=? WHERE day=? AND id=? AND round_idx=?',guess,n,id,roundIdx)
-      const ng=norm(guess)
-      if(ng)run('INSERT INTO unmatched_guesses(day,prompt_idx,norm_guess,raw_sample,count) VALUES(?,?,?,?,1) ON CONFLICT(day,prompt_idx,norm_guess) DO UPDATE SET count=count+1,raw_sample=excluded.raw_sample',n,roundIdx,ng,guess)
+      const ng=norm(guess),stmts=[{sql:'UPDATE rounds SET raw_guess=? WHERE day=? AND id=? AND round_idx=?',args:[guess,n,id,roundIdx]}]
+      if(ng)stmts.push({sql:'INSERT INTO unmatched_guesses(day,prompt_idx,norm_guess,raw_sample,count) VALUES(?,?,?,?,1) ON CONFLICT(day,prompt_idx,norm_guess) DO UPDATE SET count=count+1,raw_sample=excluded.raw_sample',args:[n,roundIdx,ng,guess]})
+      await batch(stmts)
       return send({matched:false,timedOut:false,message:'Answer not recognised — try again!'})
      }
-     run('UPDATE rounds SET answered_at=?,answer_idx=?,raw_guess=? WHERE day=? AND id=? AND round_idx=?',nowMs,answerIdx,guess,n,id,roundIdx)
+     await run('UPDATE rounds SET answered_at=?,answer_idx=?,raw_guess=? WHERE day=? AND id=? AND round_idx=?',nowMs,answerIdx,guess,n,id,roundIdx)
     }
    }else{
     if(!guess)return send({matched:false,timedOut:false,blank:true,message:'Type an answer'})
@@ -528,7 +628,7 @@ const server=http.createServer(async(req,res)=>{
      distance:0,tier:TIERS.dry,timedOut:true
     })
    }
-   const r=ranking(n,guestId,null,authUser)
+   const r=await ranking(n,guestId,null,authUser)
    const seeds=promptSeeds(answerList),sumSeeds=seeds.reduce((s,w)=>s+w,0)
    const realCount=(r.counts[roundIdx]?.[answerIdx]||0)+1
    const seedWeight=seeds[answerIdx]||0
@@ -543,27 +643,30 @@ const server=http.createServer(async(req,res)=>{
    })
   }
   if(route==='/submit'&&valid){
-   // Recover expired rounds when a timeout arrived during grace or was lost.
    const at=Date.now()
-   const pending=all('SELECT round_idx,started_at FROM rounds WHERE day=? AND id=? AND answered_at IS NULL',n,id)
+   const pending=await all('SELECT round_idx,started_at FROM rounds WHERE day=? AND id=? AND answered_at IS NULL',n,id)
+   const expStmts=[]
    for(const row of pending){
     if(at-row.started_at>=ROUND_SECONDS[row.round_idx]*1000)
-     run('UPDATE rounds SET answered_at=?,answer_idx=-1 WHERE day=? AND id=? AND round_idx=? AND answered_at IS NULL',at,n,id,row.round_idx)
+     expStmts.push({sql:'UPDATE rounds SET answered_at=?,answer_idx=-1 WHERE day=? AND id=? AND round_idx=? AND answered_at IS NULL',args:[at,n,id,row.round_idx]})
    }
-   const rows=all('SELECT round_idx,answer_idx,answered_at FROM rounds WHERE day=? AND id=? ORDER BY round_idx ASC',n,id)
+   if(expStmts.length)await batch(expStmts)
+   const rows=await all('SELECT round_idx,answer_idx,answered_at FROM rounds WHERE day=? AND id=? ORDER BY round_idx ASC',n,id)
    if(rows.length!==5||rows.some((r,idx)=>r.round_idx!==idx||r.answered_at===null))fail('Complete all five rounds first')
    const answers=rows.map(r=>r.answer_idx)
-   run('INSERT OR IGNORE INTO plays(day,id,name,answers,user_id) VALUES(?,?,?,?,?)',n,guestId,cleanName(b.name),JSON.stringify(answers),authUser?authUser.id:null)
-   const labels=pick(n).map(([,a])=>a.split(',').map(x=>parseAnswerGroup(x).canonical))
-   return send({...ranking(n,guestId,null,authUser),labels,stats:computeStats(now,guestId,authUser)})
+   await run('INSERT OR IGNORE INTO plays(day,id,name,answers,user_id) VALUES(?,?,?,?,?)',n,guestId,cleanName(b.name),JSON.stringify(answers),authUser?authUser.id:null)
+   const labels=(await pick(n)).map(([,a])=>a.split(',').map(x=>parseAnswerGroup(x).canonical))
+   return send({...(await ranking(n,guestId,null,authUser)),labels,stats:await computeStats(now,guestId,authUser)})
   }
   if(route==='/rename'){
    const nextName=cleanName(b.name)
    if(authUser){
-    run('UPDATE plays SET name=? WHERE user_id=? AND hidden=0',nextName,authUser.id)
-    run('UPDATE users SET display_name=? WHERE id=?',nextName,authUser.id)
+    await batch([
+     {sql:'UPDATE plays SET name=? WHERE user_id=? AND hidden=0',args:[nextName,authUser.id]},
+     {sql:'UPDATE users SET display_name=? WHERE id=?',args:[nextName,authUser.id]}
+    ])
    }else{
-    run('UPDATE plays SET name=? WHERE id=? AND user_id IS NULL AND hidden=0',nextName,guestId)
+    await run('UPDATE plays SET name=? WHERE id=? AND user_id IS NULL AND hidden=0',nextName,guestId)
    }
    return send({ok:true})
   }
@@ -571,34 +674,39 @@ const server=http.createServer(async(req,res)=>{
   const user=preview?'Local preview':session?.until>Date.now()?session.name:null
   if(!user)return send({error:'Sign in first'},401)
   if(route==='/desk'){
+   const [fields,ideas,players,starts,unmatched,prevRank,prevPick]=await Promise.all([
+    all('SELECT * FROM fields WHERE day>=?',now-6),
+    all('SELECT * FROM ideas WHERE done=0 ORDER BY id DESC LIMIT 100'),
+    all('SELECT play_id AS num,day,name,hidden FROM plays WHERE day>=? ORDER BY day DESC',now-6),
+    all('SELECT day,count(*) AS count FROM starts WHERE day>=? GROUP BY day',now-6),
+    all('SELECT day,prompt_idx,norm_guess,raw_sample AS guess,count FROM unmatched_guesses WHERE day>=? ORDER BY count DESC LIMIT 30',now-6),
+    ranking(now-1,id),
+    pick(now-1)
+   ])
    return send({
-    now,user,preview,
-    fields:all('SELECT * FROM fields WHERE day>=?',now-6),
-    ideas:all('SELECT * FROM ideas WHERE done=0 ORDER BY id DESC LIMIT 100'),
-    players:all('SELECT play_id AS num,day,name,hidden FROM plays WHERE day>=? ORDER BY day DESC',now-6),
-    starts:all('SELECT day,count(*) AS count FROM starts WHERE day>=? GROUP BY day',now-6),
-    unmatched:all('SELECT day,prompt_idx,norm_guess,raw_sample AS guess,count FROM unmatched_guesses WHERE day>=? ORDER BY count DESC LIMIT 30',now-6),
-    bank:Q,bankItems:BANK_ITEMS.map(x=>({id:x.id,category:x.category,prompt:x.prompt,answers:x.answers.join(',')})),counts:ranking(now-1,id).counts,previous:pick(now-1)
+    now,user,preview,fields,ideas,players,starts,unmatched,
+    bank:Q,bankItems:BANK_ITEMS.map(x=>({id:x.id,category:x.category,prompt:x.prompt,answers:x.answers.join(',')})),
+    counts:prevRank.counts,previous:prevPick
    })
   }
   if(route==='/review'){
    if(!Number.isInteger(b.id)||b.id<=0)fail('Invalid idea id')
-   const r=run('UPDATE ideas SET done=1 WHERE id=?',b.id)
+   const r=await run('UPDATE ideas SET done=1 WHERE id=?',b.id)
    if(r.changes===0)fail('Not found',404)
-   run('INSERT INTO audit_log(actor,action,target) VALUES(?,?,?)',user,'review',String(b.id))
+   await run('INSERT INTO audit_log(actor,action,target) VALUES(?,?,?)',user,'review',String(b.id))
    return send({ok:true})
   }
   if(route==='/hide'){
    if(!Number.isInteger(b.id)||b.id<=0)fail('Invalid play id')
-   const r=run('UPDATE plays SET hidden=? WHERE play_id=?',b.hidden?1:0,b.id)
+   const r=await run('UPDATE plays SET hidden=? WHERE play_id=?',b.hidden?1:0,b.id)
    if(r.changes===0)fail('Not found',404)
-   run('INSERT INTO audit_log(actor,action,target) VALUES(?,?,?)',user,b.hidden?'hide':'restore',String(b.id))
+   await run('INSERT INTO audit_log(actor,action,target) VALUES(?,?,?)',user,b.hidden?'hide':'restore',String(b.id))
    return send({ok:true})
   }
   if(route==='/save'){
    if(!Number.isInteger(n)||n<=now||n>now+365)fail('Pick a future date within one year')
    if(!Number.isInteger(b.rev)||b.rev<0)fail('Invalid revision')
-   const old=one('SELECT * FROM fields WHERE day=?',n)
+   const old=await one('SELECT * FROM fields WHERE day=?',n)
    if((old?.rev||0)!==b.rev)fail('Another editor saved changes. Copy your edits, then reload.',409)
    if(!Array.isArray(b.items)||b.items.length!==5)fail('Five slots required')
    const ready=b.status==='Scheduled',seen=new Set()
@@ -616,8 +724,10 @@ const server=http.createServer(async(req,res)=>{
     }))
    }
    const nextRev=b.rev+1,nextStatus=ready?'Scheduled':'Draft'
-   run('INSERT OR REPLACE INTO fields VALUES(?,?,?,?,?)',n,JSON.stringify(b.items),nextStatus,user,nextRev)
-   run('INSERT INTO audit_log(actor,action,target) VALUES(?,?,?)',user,'save:'+nextStatus,String(n))
+   await batch([
+    {sql:'INSERT OR REPLACE INTO fields VALUES(?,?,?,?,?)',args:[n,JSON.stringify(b.items),nextStatus,user,nextRev]},
+    {sql:'INSERT INTO audit_log(actor,action,target) VALUES(?,?,?)',args:[user,'save:'+nextStatus,String(n)]}
+   ])
    return send({ok:true,rev:nextRev,author:user,status:nextStatus})
   }
   fail('Unknown request',404)
@@ -631,13 +741,13 @@ const server=http.createServer(async(req,res)=>{
 
 function shutdown(){
  clearInterval(cleanupTimer)
- server.close(()=>{try{db.close()}catch{}process.exit(0)})
+ server.close(()=>{try{db?.close()}catch{}process.exit(0)})
  setTimeout(()=>process.exit(0),3000).unref()
 }
 process.on('SIGINT',shutdown)
 process.on('SIGTERM',shutdown)
 
 if(require.main===module){
- server.listen(port,preview?'127.0.0.1':'0.0.0.0')
+ ready.then(()=>server.listen(port,preview?'127.0.0.1':'0.0.0.0')).catch(e=>{console.error(e);process.exit(1)})
 }
-module.exports={server,db,today,pick,progress,computeStats}
+module.exports={server,db,ready,today,pick,progress,computeStats,normalizeTursoUrl,encodeTursoArg,decodeTursoValue,decodeTursoResult}
