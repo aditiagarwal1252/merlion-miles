@@ -22,6 +22,6 @@ Players are identified by a browser cookie. Each browser gets one ranked submiss
 
 Each Singapore day uses the same five prompts for everyone on the server. The 20 sets in `data/rotation.json` use all 100 prompts once before repeating. Scheduled admin fields pause the cycle and can include repeats. Each automatic set has two campus prompts and one each for culture, food and places. Difficulty is editorial and follows easy, medium, challenge, medium, easy.
 
-The 50 classic prompts retain their starting popularity weights. The other 50 use player votes alone. Separate equivalent answers with `|` and put the display name first. Run `node scripts/validate-bank.cjs` and `npm test` before publishing.
+The 50 classic prompts retain their starting popularity weights. The other 50 use editorial estimates on the same #L1 to #L5 scale. Player votes update the weighted shares for both sets. Scheduled fields store copies of answer lists and retain the weights saved when scheduled. Separate equivalent answers with `|` and put the display name first. Run `node scripts/validate-bank.cjs` and `npm test` before publishing.
 
 Keep the database and `data/legacy-114.json` for historical results. The first startup records the rotation start, deferring to the next day if play has begun. Saved plays reference answer positions. Preserve published sets and answer order when making future changes.

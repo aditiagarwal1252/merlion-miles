@@ -482,7 +482,7 @@ describe('Singapore daily and weekly stats',()=>{
    const row=items.map(([prompt])=>bank.get(prompt))
    assert.deepEqual(row.map(x=>x.rotationTopic).sort(),['campus','campus','culture','food','places'])
    assert.deepEqual(row.map(x=>x.difficulty),['easy','medium','challenge','medium','easy'])
-   assert.ok([2,3].includes(row.filter(x=>x.scoring==='votes').length))
+   assert.ok([2,3].includes(row.filter(x=>x.id.startsWith('miles-')).length))
    row.forEach(x=>seen.add(x.id))
   }
   assert.equal(seen.size,100)
@@ -500,17 +500,39 @@ describe('Singapore daily and weekly stats',()=>{
 
  it('keeps 50 original answer sets and resolves every alias to its own group',()=>{
   const old=require('../data/legacy-114.json')
-  const classics=BANK_ITEMS.filter(x=>!x.scoring)
+  const classics=BANK_ITEMS.filter(x=>!x.id.startsWith('miles-'))
   assert.equal(classics.length,50)
   for(const x of classics)assert.deepEqual(x.answers,old.find(y=>y.id===x.id).answers)
   for(const x of BANK_ITEMS){
    const groups=x.answers.map(parseAnswerGroup)
    groups.forEach((g,i)=>{
-    if(x.scoring==='votes')assert.equal(g.seed,0)
+    assert.match(x.answers[i],/#L[1-5]$/)
     for(const alias of g.aliases)assert.equal(matchAnswer(alias,groups),i,x.id+' '+alias)
    })
   }
   assert.equal(matchAnswer('CC0008',BANK_ITEMS.find(x=>x.id==='miles-51').answers.map(parseAnswerGroup)),-1)
+ })
+
+ it('scores the first play using estimated popularity on every new prompt',()=>{
+  function firstScore(item,guess){
+   const groups=item.answers.map(parseAnswerGroup)
+   const index=matchAnswer(guess,groups)
+   assert.ok(index>=0,guess)
+   const seed=groups[index].seed
+   return scoreTier(seed+1,groups.reduce((n,g)=>n+g.seed,1),true,1,seed).distance
+  }
+  const added=BANK_ITEMS.filter(x=>x.id.startsWith('miles-'))
+  assert.equal(added.length,50)
+  for(const item of added){
+   for(const [tag,score] of [['#L1',10],['#L5',100]]){
+    const answer=item.answers.find(a=>a.endsWith(tag))
+    assert.ok(answer,item.id)
+    assert.equal(firstScore(item,parseAnswerGroup(answer).canonical),score,item.id)
+   }
+  }
+  const examples=[[53,'Biz'],[51,'CC0005'],[97,'Summer'],[90,'Library'],[73,'Maggi']]
+  const scores=examples.map(([id,guess])=>firstScore(added.find(x=>x.id==='miles-'+id),guess))
+  assert.deepEqual(scores,[10,10,10,10,10])
  })
 
  it('spot-checks 10+ NTU shorthand answers across curated prompts and confirms #L1 scores 10 m on cold start',()=>{
