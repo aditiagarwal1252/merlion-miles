@@ -7,7 +7,12 @@ const SEED_WEIGHTS={L1:70,L2:16,L3:5,L4:1,L5:0}
 const BANK_ITEMS=JSON.parse(fs.readFileSync(path.join(__dirname,'data','question_bank.json'),'utf8'))
 const Q=BANK_ITEMS.map(item=>[item.prompt,item.answers.join(',')])
 
-const norm=s=>s.toLowerCase().replace(/\bcentres?\b/g,'center').replace(/\bgardens\b/g,'garden').replace(/^\s*the\s+(?=\S)/,'').replace(/[^a-z0-9]/g,'').replace(/^hall|hall$|library$|engineering$|mrt$|station$/g,'')
+const compact=s=>s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/\bcentres?\b/g,'center').replace(/\bgardens\b/g,'garden').replace(/^\s*the\s+(?=\S)/,'').replace(/[^a-z0-9]/g,'')
+const norm=s=>{
+ const key=compact(s)
+ if(['bioengineering','pioneermrt','pioneerstation'].includes(key))return key.replace('station','mrt')
+ return key.replace(/^hall|hall$|library$|engineering$|mrt$|station$/g,'')||key
+}
 
 function parseAnswerGroup(rawGroup){
  const m=String(rawGroup).trim().match(/^(.*?)#(L[1-5]|\d+)$/i)
@@ -49,7 +54,7 @@ function matchAnswer(guess,groups){
  const exact=groups.findIndex(g=>g.aliases.some(y=>norm(y)===v))
  if(exact>=0)return exact
  // Step 2: generous Levenshtein fallback (skip 1-3 letter acronyms)
- if(v.length<4)return -1
+ if(v.length<4||/\d/.test(v))return -1
  let bestIdx=-1,bestDist=4
  for(let i=0;i<groups.length;i++){
   for(const y of groups[i].aliases){
@@ -73,11 +78,12 @@ const TIERS={
  merlion:{distance:100,key:'merlion',name:'One in a Merlion',color:'#ffbe2e',flavor:'ONE IN A MERLION!'}
 }
 
-function scoreTier(count,total,matched,realCount=count,seedWeight=0){
+function scoreTier(count,total,matched,realCount=count,seedWeight=0,players=realCount){
  if(!matched)return TIERS.dry
  if((seedWeight===0&&realCount===1)||count<=1||total<=1)return TIERS.merlion
  const p=count/total
- if(p<=0.02)return TIERS.merlion
+ // Long lists can dilute a seed below 2% before any player evidence exists.
+ if(p<=0.02 && (seedWeight===0 || realCount<=players*0.02))return TIERS.merlion
  if(p<=0.05)return TIERS.gem
  if(p<=0.15)return TIERS.insider
  if(p<=0.30)return TIERS.regular

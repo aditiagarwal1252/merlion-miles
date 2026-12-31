@@ -123,6 +123,7 @@ async function batch(statements){
  }catch(e){db.exec('ROLLBACK');throw e}
 }
 
+let epoch=0
 async function initDb(){
  if(!TURSO_URL){
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;')
@@ -184,6 +185,7 @@ CREATE TABLE IF NOT EXISTS user_sessions(
  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  expires_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rotation_start(singleton INTEGER PRIMARY KEY,day INTEGER NOT NULL);
 `)
 
  const cols=await all('PRAGMA table_info(plays)')
@@ -215,6 +217,11 @@ CREATE INDEX IF NOT EXISTS idx_plays_user_day ON plays(user_id, day);
 CREATE INDEX IF NOT EXISTS idx_starts_day ON starts(day);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
 `)
+
+ const launchDay=today()
+ const active=await one('SELECT 1 FROM starts WHERE day=? UNION SELECT 1 FROM plays WHERE day=?',launchDay,launchDay)
+ await run('INSERT OR IGNORE INTO rotation_start VALUES(1,?)',launchDay+(active?1:0))
+ epoch=(await one('SELECT day FROM rotation_start WHERE singleton=1')).day
 }
 
 const ready=initDb()
@@ -223,7 +230,7 @@ const today=()=>Math.floor((Date.now()+28800000)/86400000)
 const cleanName=raw=>String(raw??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,18)||'Anonymous Lion'
 const BANK_BY_CAT=(()=>{
  const groups=new Map()
- for(const item of BANK_ITEMS){
+ for(const item of require('./data/legacy-114.json')){
   if(!groups.has(item.category))groups.set(item.category,[])
   groups.get(item.category).push([item.prompt,item.answers.join(',')])
  }
@@ -237,7 +244,7 @@ const BANK_BY_CAT=(()=>{
  return [...groups.entries()]
 })()
 
-async function pick(n){
+async function legacyPick(n){
  const f=await one("SELECT items FROM fields WHERE day=? AND status='Scheduled'",n)
  if(f)return JSON.parse(f.items)
  const numCats=BANK_BY_CAT.length
@@ -253,6 +260,22 @@ async function pick(n){
  return chosen.slice(rot).concat(chosen.slice(0,rot))
 }
 
+const byId=new Map(BANK_ITEMS.map(item=>[item.id,item]))
+const rotation=require('./data/rotation.json').map(ids=>{
+ const items=ids.map(id=>byId.get(id))
+ const take=level=>items.filter(item=>item.difficulty===level)
+ const easy=take('easy'),medium=take('medium')
+ return [easy[0],medium[0],take('challenge')[0],medium[1],easy[1]]
+  .map(item=>[item.prompt,item.answers.join(',')])
+})
+async function pick(n){
+ if(n<epoch)return legacyPick(n)
+ const override=await one("SELECT items FROM fields WHERE day=? AND status='Scheduled'",n)
+ if(override)return JSON.parse(override.items)
+ const skipped=(await one("SELECT count(*) AS total FROM fields WHERE day>=? AND day<? AND status='Scheduled'",epoch,n)).total
+ return rotation[(n-epoch-skipped)%rotation.length]
+}
+
 async function ranking(n,id,visit,authUser=null){
  const qs=await pick(n),rows=await all('SELECT play_id AS num,* FROM plays WHERE day=?',n),counts=qs.map(()=>({}))
  const seedWeights=qs.map(([,a])=>promptSeeds(a))
@@ -265,7 +288,7 @@ async function ranking(n,id,visit,authUser=null){
   const points=r.a.map((j,i)=>{
    if(j<0)return 0
    const realCount=counts[i][j]||0,seedWeight=seedWeights[i][j]||0
-   return scoreTier(realCount+seedWeight,rows.length+seedTotals[i],true,realCount,seedWeight).distance
+   return scoreTier(realCount+seedWeight,rows.length+seedTotals[i],true,realCount,seedWeight,rows.length).distance
   })
   const isYou=authUser?r.user_id===authUser.id:r.id===id
   const result={
@@ -632,7 +655,7 @@ const server=http.createServer(async(req,res)=>{
    const seeds=promptSeeds(answerList),sumSeeds=seeds.reduce((s,w)=>s+w,0)
    const realCount=(r.counts[roundIdx]?.[answerIdx]||0)+1
    const seedWeight=seeds[answerIdx]||0
-   const tier=scoreTier(realCount+seedWeight,r.scores.length+1+sumSeeds,true,realCount,seedWeight)
+   const tier=scoreTier(realCount+seedWeight,r.scores.length+1+sumSeeds,true,realCount,seedWeight,r.scores.length+1)
    return send({
     matched:true,
     answerIdx,

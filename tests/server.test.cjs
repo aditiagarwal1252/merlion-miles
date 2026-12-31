@@ -475,23 +475,85 @@ describe('Singapore daily and weekly stats',()=>{
   assert.equal((await computeStats(base,guest,null)).currentStreak,3)
  })
 
- it('pick(day) returns 5 distinct categories per day and no repeats over 14 consecutive days',async()=>{
-  const catByPrompt=new Map(BANK_ITEMS.map(item=>[item.prompt,item.category]))
-  const startDay=today()+50 // clean unscheduled range
-  const recentWindow=[]
-  for(let offset=0;offset<14;offset++){
-   const d=startDay+offset
+ it('cycles through all 100 prompts once with balanced daily sets',async()=>{
+  const bank=new Map(BANK_ITEMS.map(item=>[item.prompt,item]))
+  const seen=new Set()
+  for(let d=today()+50;d<today()+70;d++){
    const items=await pick(d)
-   assert.equal(items.length,5)
-   const cats=items.map(([q])=>catByPrompt.get(q))
-   assert.equal(new Set(cats).size,5,`Expected 5 distinct categories on day ${d}`)
-   for(const [q] of items){
-    for(const prevSet of recentWindow.slice(-7)){
-     assert.ok(!prevSet.has(q),`Prompt "${q}" repeated within rolling 7-day window`)
-    }
-   }
-   recentWindow.push(new Set(items.map(([q])=>q)))
+   assert.deepEqual(items,await pick(d+20))
+   const row=items.map(([prompt])=>bank.get(prompt))
+   assert.deepEqual(row.map(x=>x.rotationTopic).sort(),['campus','campus','culture','food','places'])
+   assert.deepEqual(row.map(x=>x.difficulty),['easy','medium','challenge','medium','easy'])
+   assert.ok([2,3].includes(row.filter(x=>x.id.startsWith('miles-')).length))
+   row.forEach(x=>seen.add(x.id))
   }
+  assert.equal(seen.size,100)
+ })
+
+ it('pauses the rotation for scheduled fields',async()=>{
+  const day=today()+100
+  const original=await pick(day),custom=await pick(day+4)
+  db.prepare("INSERT INTO fields(day,items,status) VALUES(?,?,'Scheduled')").run(day,JSON.stringify(custom))
+  try{
+   assert.deepEqual(await pick(day),custom)
+   assert.deepEqual(await pick(day+1),original)
+  }finally{db.prepare('DELETE FROM fields WHERE day=?').run(day)}
+ })
+
+ it('keeps 50 original answer sets and resolves every alias to its own group',()=>{
+  const old=require('../data/legacy-114.json')
+  const classics=BANK_ITEMS.filter(x=>!x.id.startsWith('miles-'))
+  assert.equal(classics.length,50)
+  const labels=x=>x.answers.map(a=>parseAnswerGroup(a).aliases)
+  for(const x of classics)assert.deepEqual(labels(x),labels(old.find(y=>y.id===x.id)))
+  for(const x of BANK_ITEMS){
+   const groups=x.answers.map(parseAnswerGroup)
+   groups.forEach((g,i)=>{
+    assert.match(x.answers[i],/#L[1-5]$/)
+    for(const alias of g.aliases)assert.equal(matchAnswer(alias,groups),i,x.id+' '+alias)
+   })
+  }
+  assert.equal(matchAnswer('CC0008',BANK_ITEMS.find(x=>x.id==='miles-51').answers.map(parseAnswerGroup)),-1)
+ })
+
+ it('reserves first-play 100s for rare answers across all 100 prompts',()=>{
+  assert.equal(BANK_ITEMS.length,100)
+  for(const item of BANK_ITEMS){
+   const weights=promptSeeds(item.answers.join(','))
+   const total=weights.reduce((sum,w)=>sum+w,1)
+   assert.ok(weights.includes(0),item.id)
+   for(const w of weights){
+    assert.equal(scoreTier(w+1,total,true,1,w,1).distance===100,w===0,item.id)
+   }
+  }
+  assert.equal(scoreTier(2,150,true,1,1,49).distance,85)
+  assert.equal(scoreTier(2,151,true,1,1,50).distance,100)
+  assert.equal(scoreTier(17,151,true,1,16,50).distance,60)
+ })
+
+ it('scores the first play using estimated popularity on every new prompt',()=>{
+  function firstScore(item,guess){
+   const groups=item.answers.map(parseAnswerGroup)
+   const index=matchAnswer(guess,groups)
+   assert.ok(index>=0,guess)
+   const seed=groups[index].seed
+   return scoreTier(seed+1,groups.reduce((n,g)=>n+g.seed,1),true,1,seed).distance
+  }
+  const added=BANK_ITEMS.filter(x=>x.id.startsWith('miles-'))
+  assert.equal(added.length,50)
+  for(const item of added){
+   for(const [tag,score] of [['#L1',10],['#L5',100]]){
+    const answer=item.answers.find(a=>a.endsWith(tag))
+    assert.ok(answer,item.id)
+    assert.equal(firstScore(item,parseAnswerGroup(answer).canonical),score,item.id)
+   }
+  }
+  for(const [id,guess,expected] of [[53,'CS',60],[53,'Environmental Engineering',100],[51,'CC3',60]]){
+   assert.equal(firstScore(added.find(x=>x.id==='miles-'+id),guess),expected)
+  }
+  const examples=[[53,'Biz'],[51,'CC0005'],[97,'Summer'],[90,'Library'],[73,'Maggi']]
+  const scores=examples.map(([id,guess])=>firstScore(added.find(x=>x.id==='miles-'+id),guess))
+  assert.deepEqual(scores,[10,10,10,10,10])
  })
 
  it('Turso URL normalizer, arg encoder, and row decoder handle null, integers, floats, and strings',()=>{
@@ -527,7 +589,6 @@ describe('Singapore daily and weekly stats',()=>{
    ['ntu-acad-01','cs','Computer',10],
    ['ntu-acad-02','eee','EEE',10],
    ['ntu-acad-02','nbs','NBS',null],
-   ['ntu-west-01','je','Jurong East',10],
    ['ntu-west-02','jp','Jurong Point',10]
   ]
   for(const [id,shorthand,expectedCanonical,expectedColdScore] of checks){
