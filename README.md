@@ -17,3 +17,11 @@ Only publish source files. Do not commit secrets or databases. Static GitHub Pag
 ## Pilot limitations
 
 Players are identified by a browser cookie. Each browser gets one ranked submission per field. Rankings change with answer popularity. Practice does not count. The browser receives answer lists and controls the timer, so this is for friendly play. Add abuse protection, server-side timing and private answer validation before a competitive public launch. Suggestions, names and answer indices persist until the operator removes them. Contact email is still unset.
+
+## Daily questions
+
+Each Singapore day uses the same five prompts for everyone on the server. The 20 sets in `data/rotation.json` use all 100 prompts once before repeating. Scheduled admin fields pause the cycle and can include repeats. Each automatic set has two campus prompts and one each for culture, food and places. Difficulty is editorial and follows easy, medium, challenge, medium, easy.
+
+The 50 classic prompts retain their starting popularity weights. The other 50 use player votes alone. Separate equivalent answers with `|` and put the display name first. Run `node scripts/validate-bank.cjs` and `npm test` before publishing.
+
+Keep the database and `data/legacy-114.json` for historical results. The first startup records the rotation start, deferring to the next day if play has begun. Saved plays reference answer positions. Preserve published sets and answer order when making future changes.

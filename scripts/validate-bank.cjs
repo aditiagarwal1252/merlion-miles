@@ -58,10 +58,11 @@ items.forEach((item,idx)=>{
   if(ans.includes(','))errors.push(`${aloc}: contains comma (commas are reserved separators)`)
 
   const tagMatch=ans.trim().match(/^(.*?)#(L[1-5])$/)
-  if(!tagMatch){errors.push(`${aloc}: missing or malformed #L1-#L5 tag`);return}
+  if(item.scoring==='votes' && tagMatch)errors.push(aloc+' unexpected tier')
+  if(!tagMatch && item.scoring!=='votes'){errors.push(`${aloc}: missing or malformed #L1-#L5 tag`);return}
 
-  const body=tagMatch[1].trim(),tier=tagMatch[2]
-  tierCounts[tier]++
+  const body=(tagMatch?.[1]??ans).trim(),tier=tagMatch?.[2]
+  if(tier)tierCounts[tier]++
   if(tier==='L1')l1Count++
   totalAnswers++
 
@@ -82,7 +83,7 @@ items.forEach((item,idx)=>{
   })
  })
 
- if(l1Count<1)errors.push(`${loc}: needs at least one #L1 baseline answer`)
+ if(item.scoring!=='votes' && l1Count<1)errors.push(`${loc}: needs at least one #L1 baseline answer`)
 })
 
 if(errors.length){

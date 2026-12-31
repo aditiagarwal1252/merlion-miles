@@ -129,7 +129,7 @@ const today=()=>Math.floor((Date.now()+28800000)/86400000)
 const cleanName=raw=>String(raw??'').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,18)||'Anonymous Lion'
 const BANK_BY_CAT=(()=>{
  const groups=new Map()
- for(const item of BANK_ITEMS){
+ for(const item of require('./data/legacy-114.json')){
   if(!groups.has(item.category))groups.set(item.category,[])
   groups.get(item.category).push([item.prompt,item.answers.join(',')])
  }
@@ -144,7 +144,7 @@ const BANK_BY_CAT=(()=>{
  return [...groups.entries()]
 })()
 
-const pick=n=>{
+const legacyPick=n=>{
  const f=one("SELECT items FROM fields WHERE day=? AND status='Scheduled'",n)
  if(f)return JSON.parse(f.items)
  const numCats=BANK_BY_CAT.length
@@ -158,6 +158,28 @@ const pick=n=>{
  }
  const rot=((n%chosen.length)+chosen.length)%chosen.length
  return chosen.slice(rot).concat(chosen.slice(0,rot))
+}
+
+// Preserve answer indices for previous games, including an active launch day.
+db.exec('CREATE TABLE IF NOT EXISTS rotation_start(singleton INTEGER PRIMARY KEY,day INTEGER NOT NULL)')
+const launchDay=today()
+const active=one('SELECT 1 FROM starts WHERE day=? UNION SELECT 1 FROM plays WHERE day=?',launchDay,launchDay)
+run('INSERT OR IGNORE INTO rotation_start VALUES(1,?)',launchDay+(active?1:0))
+const epoch=one('SELECT day FROM rotation_start WHERE singleton=1').day
+const byId=new Map(BANK_ITEMS.map(item=>[item.id,item]))
+const rotation=require('./data/rotation.json').map(ids=>{
+ const items=ids.map(id=>byId.get(id))
+ const take=level=>items.filter(item=>item.difficulty===level)
+ const easy=take('easy'),medium=take('medium')
+ return [easy[0],medium[0],take('challenge')[0],medium[1],easy[1]]
+  .map(item=>[item.prompt,item.answers.join(',')])
+})
+function pick(n){
+ if(n<epoch)return legacyPick(n)
+ const override=one("SELECT items FROM fields WHERE day=? AND status='Scheduled'",n)
+ if(override)return JSON.parse(override.items)
+ const skipped=one("SELECT count(*) AS total FROM fields WHERE day>=? AND day<? AND status='Scheduled'",epoch,n).total
+ return rotation[(n-epoch-skipped)%rotation.length]
 }
 
 function ranking(n,id,visit,authUser=null){
