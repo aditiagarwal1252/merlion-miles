@@ -491,7 +491,8 @@ const server=http.createServer(async(req,res)=>{
   const route=req.url.split('?')[0],now=today(),listenPort=server.address()?.port??port
   if(preview&&req.headers.host!=='127.0.0.1:'+listenPort)return send({error:'Local preview only'},403)
   if(req.method==='GET'&&route==='/health')return send({ok:true,db:dbMode,now})
-  if(req.method==='GET'&&['/','/index.html','/admin','/admin.html'].includes(route)){
+  const staticPages={'/':'index.html','/index.html':'index.html','/admin':'admin.html','/admin.html':'admin.html','/privacy':'privacy.html','/privacy.html':'privacy.html','/terms':'terms.html','/terms.html':'terms.html'}
+  if(req.method==='GET'&&staticPages[route]){
    res.writeHead(200,{
     ...secHeaders,
     'Content-Type':'text/html; charset=utf-8',
@@ -499,7 +500,7 @@ const server=http.createServer(async(req,res)=>{
     'X-Frame-Options':'DENY',
     'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://telegram.org; style-src 'self' 'unsafe-inline' https://accounts.google.com; img-src 'self' data: https:; frame-src https://accounts.google.com https://oauth.telegram.org; connect-src 'self' https://api-open.data.gov.sg https://accounts.google.com https://oauth2.googleapis.com; frame-ancestors 'none';"
    })
-   return res.end(fs.readFileSync(path.join(__dirname,route.startsWith('/admin')?'admin.html':'index.html')))
+   return res.end(fs.readFileSync(path.join(__dirname,staticPages[route])))
   }
   if(req.method==='GET'&&route==='/auth/me'){
    const cookies=req.headers.cookie||''
