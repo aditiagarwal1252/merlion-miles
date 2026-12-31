@@ -502,7 +502,8 @@ describe('Singapore daily and weekly stats',()=>{
   const old=require('../data/legacy-114.json')
   const classics=BANK_ITEMS.filter(x=>!x.id.startsWith('miles-'))
   assert.equal(classics.length,50)
-  for(const x of classics)assert.deepEqual(x.answers,old.find(y=>y.id===x.id).answers)
+  const labels=x=>x.answers.map(a=>parseAnswerGroup(a).aliases)
+  for(const x of classics)assert.deepEqual(labels(x),labels(old.find(y=>y.id===x.id)))
   for(const x of BANK_ITEMS){
    const groups=x.answers.map(parseAnswerGroup)
    groups.forEach((g,i)=>{
@@ -511,6 +512,21 @@ describe('Singapore daily and weekly stats',()=>{
    })
   }
   assert.equal(matchAnswer('CC0008',BANK_ITEMS.find(x=>x.id==='miles-51').answers.map(parseAnswerGroup)),-1)
+ })
+
+ it('reserves first-play 100s for rare answers across all 100 prompts',()=>{
+  assert.equal(BANK_ITEMS.length,100)
+  for(const item of BANK_ITEMS){
+   const weights=promptSeeds(item.answers.join(','))
+   const total=weights.reduce((sum,w)=>sum+w,1)
+   assert.ok(weights.includes(0),item.id)
+   for(const w of weights){
+    assert.equal(scoreTier(w+1,total,true,1,w,1).distance===100,w===0,item.id)
+   }
+  }
+  assert.equal(scoreTier(2,150,true,1,1,49).distance,85)
+  assert.equal(scoreTier(2,151,true,1,1,50).distance,100)
+  assert.equal(scoreTier(17,151,true,1,16,50).distance,60)
  })
 
  it('scores the first play using estimated popularity on every new prompt',()=>{
@@ -529,6 +545,9 @@ describe('Singapore daily and weekly stats',()=>{
     assert.ok(answer,item.id)
     assert.equal(firstScore(item,parseAnswerGroup(answer).canonical),score,item.id)
    }
+  }
+  for(const [id,guess,expected] of [[53,'CS',60],[53,'Environmental Engineering',100],[51,'CC3',60]]){
+   assert.equal(firstScore(added.find(x=>x.id==='miles-'+id),guess),expected)
   }
   const examples=[[53,'Biz'],[51,'CC0005'],[97,'Summer'],[90,'Library'],[73,'Maggi']]
   const scores=examples.map(([id,guess])=>firstScore(added.find(x=>x.id==='miles-'+id),guess))

@@ -78,11 +78,12 @@ const TIERS={
  merlion:{distance:100,key:'merlion',name:'One in a Merlion',color:'#ffbe2e',flavor:'ONE IN A MERLION!'}
 }
 
-function scoreTier(count,total,matched,realCount=count,seedWeight=0){
+function scoreTier(count,total,matched,realCount=count,seedWeight=0,players=realCount){
  if(!matched)return TIERS.dry
  if((seedWeight===0&&realCount===1)||count<=1||total<=1)return TIERS.merlion
  const p=count/total
- if(p<=0.02)return TIERS.merlion
+ // Long lists can dilute a seed below 2% before any player evidence exists.
+ if(p<=0.02 && (seedWeight===0 || realCount<=players*0.02))return TIERS.merlion
  if(p<=0.05)return TIERS.gem
  if(p<=0.15)return TIERS.insider
  if(p<=0.30)return TIERS.regular

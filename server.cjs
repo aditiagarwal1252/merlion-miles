@@ -194,7 +194,7 @@ function ranking(n,id,visit,authUser=null){
   const points=r.a.map((j,i)=>{
    if(j<0)return 0
    const realCount=counts[i][j]||0,seedWeight=seedWeights[i][j]||0
-   return scoreTier(realCount+seedWeight,rows.length+seedTotals[i],true,realCount,seedWeight).distance
+   return scoreTier(realCount+seedWeight,rows.length+seedTotals[i],true,realCount,seedWeight,rows.length).distance
   })
   const isYou=authUser?r.user_id===authUser.id:r.id===id
   const result={
@@ -554,7 +554,7 @@ const server=http.createServer(async(req,res)=>{
    const seeds=promptSeeds(answerList),sumSeeds=seeds.reduce((s,w)=>s+w,0)
    const realCount=(r.counts[roundIdx]?.[answerIdx]||0)+1
    const seedWeight=seeds[answerIdx]||0
-   const tier=scoreTier(realCount+seedWeight,r.scores.length+1+sumSeeds,true,realCount,seedWeight)
+   const tier=scoreTier(realCount+seedWeight,r.scores.length+1+sumSeeds,true,realCount,seedWeight,r.scores.length+1)
    return send({
     matched:true,
     answerIdx,
