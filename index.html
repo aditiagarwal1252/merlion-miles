@@ -1,4 +1,4 @@
-<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name="google-site-verification" content="XusYb_St7X7VOVU-aXMaYUmadOIRWl7UhwTxG0G1JMM" /><title>Merlion Miles · NTU</title>
+<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name="google-site-verification" content="XusYb_St7X7VOVU-aXMaYUmadOIRWl7UhwTxG0G1JMM" /><title>Merlion Miles · NTU</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:linear-gradient(#8cdbfc,#fff5d4 78%);color:#143356;font:600 16px system-ui;text-align:center;min-height:100svh;position:relative;padding:20px 12px clamp(175px,33vw,37svh)}canvas{width:100%;height:clamp(175px,33vw,37svh);position:absolute;bottom:0;left:0;image-rendering:pixelated}button,input,textarea{font:inherit;color:inherit;border:0;border-radius:12px;padding:10px;max-width:100%}button{background:transparent;cursor:pointer}button:hover{background:#ffffff87}nav{display:flex;justify-content:center;gap:8px;font-size:clamp(12px,3vw,15px)}nav button{background:#ffffff80;padding:10px 2vw}h1{font:1000 clamp(39px,8vw,82px)/1 system-ui;letter-spacing:-.06em;margin:20px 0 8px;text-shadow:0 4px ivory}h1 span{color:#b32947}main,dialog{background:#fffbea;border:3px solid;border-radius:23px;box-shadow:0 6px #143356;width:min(440px,94vw);padding:20px;margin:22px auto 12px}dialog{margin:auto;color:inherit;max-height:85svh}dialog::backdrop{background:#10264788}h2{margin:0 0 6px;font-size:23px}small{font-size:13px;color:#436077}.primary{width:100%;background:#ba2448;color:white;box-shadow:0 4px #791335;font-size:20px;margin:10px 0;padding:13px}.primary:hover{background:#cf3451}p{margin:10px 0}.link{font-size:14px;text-decoration:underline;padding:6px}hr{border:1px dashed #dbcda9}input,textarea{width:100%;border:2px solid #acc1c6;margin:8px auto}article{padding:12px 0;border-bottom:1px solid #d6d6c4}#close{float:right}#notice{font: bold 12px system-ui}progress{width:100%;accent-color:#ba2448}body.spray canvas{position:fixed;pointer-events:none;z-index:2;height:min(32svh,33vw);min-height:150px}body.spray header{display:none}
 body{padding:0 12px 28px;min-height:100svh;background:#67497c;font: bold 15px 'Courier New',monospace;color:#242340;overflow-x:hidden}
@@ -21,6 +21,8 @@ body:has(nav[style*="none"]) header{display:none}
 @media(max-width:700px){nav{justify-content:center;gap:5px;padding:14px 0}nav button{padding:9px 6px;font-size:11px}h1 svg{width:95vw}main{padding:12px;font-size:13px;bottom:5vh}h2{font-size:21px}.launch{width:28%;padding:12px 1px;font-size:16px}small{font-size:11px}.link{font-size:12px}header{font-size:12px}}
 @media(max-height:600px){body{min-height:560px}h1 svg{width:45vw}nav{padding:8px}main{bottom:30px}}
 </style>
+</head>
+<body>
 <canvas width=600 height=198 aria-label="Pixel art of the Merlion by a pond overlooking The Hive at NTU"></canvas>
 <style>#weather{margin-right:auto;align-self:center;color:#fffbea;text-shadow:1px 2px #25213e;font-size:13px}@media(max-width:800px){nav{flex-wrap:wrap}#weather{width:100%;font-size:11px}}</style><style>
 nav{gap:8px;padding:14px 2vw}nav button{font-size:14px;padding:10px}#weather{color:#242340;text-shadow:none;margin:0 auto 0 0;width:auto}
@@ -767,4 +769,4 @@ async function boot(){
 }
 boot()
 setInterval(async()=>{if(connected&&$('nav').style.display!=='none'&&!modal.open){try{await sync();if($('nav').style.display!=='none')home()}catch{}}},60000)
-</script></html>
+</script></body></html>
